@@ -122,6 +122,12 @@ func TestGetStorageConfig_WebsocketOverride(t *testing.T) {
 	assert.Zero(t, cfg.Websocket.SpoolMaxMB)
 }
 
+func TestGetStorageConfigFallsBackOnMalformedConfiguration(t *testing.T) {
+	t.Cleanup(viper.Reset)
+	viper.Set("storage", 17)
+	assert.Equal(t, "memory", GetStorageConfig().Type)
+}
+
 func TestGetStorageConfig_Override(t *testing.T) {
 	t.Cleanup(viper.Reset)
 

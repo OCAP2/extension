@@ -3,6 +3,7 @@
 package postgres
 
 import (
+	"database/sql"
 	"fmt"
 	"net"
 	"net/url"
@@ -14,8 +15,8 @@ import (
 	"github.com/OCAP2/extension/v5/internal/logging"
 	"github.com/OCAP2/extension/v5/internal/model"
 	"github.com/OCAP2/extension/v5/internal/model/convert"
-	"github.com/OCAP2/extension/v5/pkg/core"
 	"github.com/OCAP2/extension/v5/internal/queue"
+	"github.com/OCAP2/extension/v5/pkg/core"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -36,10 +37,16 @@ func buildDSN(cfg config.PostgresConfig) string {
 	return u.String()
 }
 
+var openPostgresGORM = func(dialector gorm.Dialector, cfg *gorm.Config) (*gorm.DB, error) {
+	return gorm.Open(dialector, cfg)
+}
+
+var gormDBHandle = func(db *gorm.DB) (*sql.DB, error) { return db.DB() }
+
 // Connect opens a Postgres connection using the supplied storage.postgres.* config.
-// Returns a configured *gorm.DB suitable for injection into Dependencies.DB.
+// The configured *gorm.DB can be passed as Dependencies.DB.
 func Connect(cfg config.PostgresConfig) (*gorm.DB, error) {
-	db, err := gorm.Open(postgres.New(postgres.Config{
+	db, err := openPostgresGORM(postgres.New(postgres.Config{
 		DSN:                  buildDSN(cfg),
 		PreferSimpleProtocol: true,
 	}), &gorm.Config{
@@ -50,7 +57,7 @@ func Connect(cfg config.PostgresConfig) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	sqlDB, err := db.DB()
+	sqlDB, err := gormDBHandle(db)
 	if err != nil {
 		return nil, fmt.Errorf("failed to access sql interface: %w", err)
 	}
@@ -60,6 +67,11 @@ func Connect(cfg config.PostgresConfig) (*gorm.DB, error) {
 	sqlDB.SetMaxOpenConns(10)
 	return db, nil
 }
+
+var connectPostgres = Connect
+var groupInfoInserter = func(db *gorm.DB, info *model.OcapInfo) error { return db.Create(info).Error }
+var schemaMigrator = func(db *gorm.DB) error { return db.AutoMigrate(model.DatabaseModels...) }
+var databaseName = func(db *gorm.DB) string { return db.Name() }
 
 // Dependencies holds all dependencies for the GORM storage backend.
 type Dependencies struct {
@@ -133,7 +145,7 @@ func (b *Backend) Init() error {
 	b.stopChan = make(chan struct{})
 
 	if b.deps.DB == nil {
-		db, err := Connect(config.GetStorageConfig().Postgres)
+		db, err := connectPostgres(config.GetStorageConfig().Postgres)
 		if err != nil {
 			return fmt.Errorf("failed to connect to postgres: %w", err)
 		}
@@ -159,17 +171,17 @@ func (b *Backend) setupDB() error {
 			log.WriteLog("setupDB", fmt.Sprintf("Failed to create ocap_info table: %s", err), "ERROR")
 			return fmt.Errorf("failed to auto-migrate OcapInfo: %w", err)
 		}
-		if err := db.Create(&model.OcapInfo{
+		if err := groupInfoInserter(db, &model.OcapInfo{
 			GroupName:        "OCAP",
 			GroupDescription: "OCAP",
 			GroupLogo:        "https://i.imgur.com/0Q4z0ZP.png",
 			GroupWebsite:     "https://ocap.arma3.com",
-		}).Error; err != nil {
+		}); err != nil {
 			return fmt.Errorf("failed to create ocap_info entry: %w", err)
 		}
 	}
 
-	if db.Name() == "postgres" {
+	if databaseName(db) == "postgres" {
 		if err := db.Exec(`CREATE Extension IF NOT EXISTS postgis;`).Error; err != nil {
 			return fmt.Errorf("failed to create PostGIS Extension: %w", err)
 		}
@@ -177,7 +189,7 @@ func (b *Backend) setupDB() error {
 	}
 
 	log.WriteLog("setupDB", "Migrating schema", "INFO")
-	if err := db.AutoMigrate(model.DatabaseModels...); err != nil {
+	if err := schemaMigrator(db); err != nil {
 		return fmt.Errorf("failed to migrate schema: %w", err)
 	}
 

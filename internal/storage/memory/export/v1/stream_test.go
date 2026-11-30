@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -401,6 +402,28 @@ func TestStream_WriterErrorPropagates(t *testing.T) {
 	w := &errorWriter{n: 0}
 	err := Stream(w, data)
 	require.Error(t, err)
+}
+
+func TestStreamPropagatesFailuresThroughoutTheRecording(t *testing.T) {
+	data := &MissionData{
+		Mission: &core.Mission{MissionName: "Synthetic"},
+		World:   &core.World{WorldName: "Altis"},
+		Soldiers: map[uint16]*SoldierRecord{
+			1: {Soldier: core.Soldier{ID: 1, UnitName: "Player", JoinFrame: 1}},
+			2: {Soldier: core.Soldier{ID: 2, UnitName: "Other", JoinFrame: 1}},
+		},
+	}
+	var complete bytes.Buffer
+	require.NoError(t, Stream(&complete, data))
+	prefill := make([]byte, streamBufferSize)
+	failing := &errorWriter{}
+	buffered := bufio.NewWriterSize(failing, streamBufferSize)
+	for offset := 0; offset <= complete.Len(); offset++ {
+		buffered.Reset(failing)
+		_, err := buffered.Write(prefill[:streamBufferSize-offset])
+		require.NoError(t, err)
+		require.ErrorIs(t, Stream(buffered, data), io.ErrClosedPipe, "write offset %d", offset)
+	}
 }
 
 // TestStream_LargeMissionPeakMemory builds a synthetic mission with

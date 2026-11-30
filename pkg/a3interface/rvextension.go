@@ -159,3 +159,26 @@ func replyToSyncArmaCall(response string, output *C.char, outputsize C.size_t) {
 func getTimestamp() string {
 	return fmt.Sprintf("%d", time.Now().UTC().UnixNano())
 }
+
+// invokeExtensionVersion bridges Go tests to the C ABI, whose C types cannot be
+// named from Go test files.
+func invokeExtensionVersion(output unsafe.Pointer, size uintptr) {
+	RVExtensionVersion((*C.char)(output), C.size_t(size))
+}
+
+// invokeExtension bridges Go tests to the C ABI, whose C types cannot be
+// named from Go test files.
+func invokeExtension(output unsafe.Pointer, size uintptr, input unsafe.Pointer) {
+	RVExtension((*C.char)(output), C.size_t(size), (*C.char)(input))
+}
+
+// invokeExtensionArgs bridges Go tests to the C ABI, whose C types cannot be
+// named from Go test files.
+func invokeExtensionArgs(output unsafe.Pointer, size uintptr, input unsafe.Pointer, argv unsafe.Pointer, argc int) {
+	RVExtensionArgs((*C.char)(output), C.size_t(size), (*C.char)(input), (**C.char)(argv), C.int(argc))
+}
+
+func invokePanicRecovery(output unsafe.Pointer, size uintptr) {
+	defer recoverPanic("test", (*C.char)(output), C.size_t(size))
+	panic("synthetic panic")
+}

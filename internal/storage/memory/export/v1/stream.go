@@ -3,6 +3,7 @@ package v1
 import (
 	"bufio"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 	"math"
@@ -12,6 +13,8 @@ import (
 	"github.com/OCAP2/extension/v5/internal/util"
 	"github.com/OCAP2/extension/v5/pkg/core"
 )
+
+const streamBufferSize = 64 * 1024
 
 // Stream writes the v1 export JSON directly to w without holding the
 // full Export struct in memory. Peak additional memory is bounded by
@@ -23,7 +26,7 @@ import (
 // The entities array is indexed by ID so map iteration order does not
 // affect final output.
 func Stream(w io.Writer, data *MissionData) error {
-	bw := bufio.NewWriterSize(w, 64*1024)
+	bw := bufio.NewWriterSize(w, streamBufferSize)
 
 	maxFrame, maxEntityID, hasEntities := computeMetadata(data)
 	times := buildTimes(data)
@@ -38,36 +41,26 @@ func Stream(w io.Writer, data *MissionData) error {
 		return err
 	}
 
-	// Scalar top-level fields, in the same order as the Export struct.
-	if err := writeField(bw, false, "addonVersion", data.Mission.AddonVersion); err != nil {
-		return err
+	// Match the Export struct's field order.
+	fields := [...]struct {
+		key   string
+		value any
+	}{
+		{"addonVersion", data.Mission.AddonVersion},
+		{"extensionVersion", data.Mission.ExtensionVersion},
+		{"extensionBuild", data.Mission.ExtensionBuild},
+		{"missionName", data.Mission.MissionName},
+		{"missionAuthor", data.Mission.Author},
+		{"worldName", data.World.WorldName},
+		{"endFrame", frameToV1(maxFrame)},
+		{"captureDelay", data.Mission.CaptureDelay},
+		{"tags", data.Mission.Tag},
+		{"times", times},
 	}
-	if err := writeField(bw, true, "extensionVersion", data.Mission.ExtensionVersion); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "extensionBuild", data.Mission.ExtensionBuild); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "missionName", data.Mission.MissionName); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "missionAuthor", data.Mission.Author); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "worldName", data.World.WorldName); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "endFrame", frameToV1(maxFrame)); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "captureDelay", data.Mission.CaptureDelay); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "tags", data.Mission.Tag); err != nil {
-		return err
-	}
-	if err := writeField(bw, true, "times", times); err != nil {
-		return err
+	for i, field := range fields {
+		if err := writeField(bw, i > 0, field.key, field.value); err != nil {
+			return err
+		}
 	}
 
 	// entities array, streamed one entry at a time. Each entity's
@@ -116,22 +109,11 @@ func writeField(bw *bufio.Writer, leading bool, key string, value any) error {
 			return err
 		}
 	}
-	keyBytes, err := json.Marshal(key)
-	if err != nil {
+	// Keys here are the fixed ASCII names in the v1 export.
+	if _, err := bw.WriteString(`"` + key + `":`); err != nil {
 		return err
 	}
-	if _, err := bw.Write(keyBytes); err != nil {
-		return err
-	}
-	if err := bw.WriteByte(':'); err != nil {
-		return err
-	}
-	valBytes, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	_, err = bw.Write(valBytes)
-	return err
+	return writeJSON(bw, value)
 }
 
 // writeEntityForID writes the JSON for the entity at the given ID. If
@@ -153,14 +135,9 @@ func writeEntityForID(bw *bufio.Writer, id uint16, data *MissionData, maxFrame c
 	return writeJSON(bw, Entity{})
 }
 
-// writeJSON marshals v and writes the bytes to bw.
+// Write each value directly while preserving v1 rules for escaping and field presence.
 func writeJSON(bw *bufio.Writer, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	_, err = bw.Write(b)
-	return err
+	return jsonv2.MarshalWrite(bw, v, json.DefaultOptionsV1())
 }
 
 // computeMetadata walks all soldier/vehicle records once to return:

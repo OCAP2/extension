@@ -1,6 +1,6 @@
 module github.com/OCAP2/extension/v5
 
-go 1.26.0
+go 1.27.4
 
 require (
 	github.com/glebarez/sqlite v1.11.0

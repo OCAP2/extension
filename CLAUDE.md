@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+@AGENTS.md
 
 ## Project Overview
 
@@ -8,15 +8,7 @@ Go native DLL extension for ArmA 3 that records gameplay/mission replay data to 
 
 ## Build Commands
 
-```bash
-# Build x64 Windows DLL
-docker run --rm -v ${PWD}:/go/work -w /go/work x1unix/go-mingw:1.26 go build -buildvcs=false -o dist/ocap_recorder_x64.dll -buildmode=c-shared ./cmd/ocap_recorder
-
-# Build x64 Linux .so (uses Bullseye for glibc 2.31 compatibility)
-docker run --rm -v ${PWD}:/go/work -w /go/work golang:1.26-bullseye go build -buildvcs=false -o dist/ocap_recorder_x64.so -buildmode=c-shared ./cmd/ocap_recorder
-```
-
-**Output:** `dist/ocap_recorder_x64.dll`, `dist/ocap_recorder_x64.so`
+See the [build commands](README.md#building) for Windows and Linux shared libraries.
 
 ## Project Structure (Go Standard Layout)
 
@@ -32,7 +24,7 @@ docker run --rm -v ${PWD}:/go/work -w /go/work golang:1.26-bullseye go build -bu
 /internal/geo/               - Coordinate/geometry utilities
 /pkg/a3interface/            - ArmA 3 extension interface (RVExtension exports, module path)
 /pkg/core/                   - Core domain types (storage-agnostic)
-Dockerfile                   - Docker build for Linux
+Dockerfile                   - Builder image for the Windows DLL and Linux .so
 go.mod, go.sum               - Go module dependencies
 createViews.sql              - PostgreSQL materialized views
 ocap_recorder.cfg.json.example - Configuration template

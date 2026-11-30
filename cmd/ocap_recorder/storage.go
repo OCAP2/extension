@@ -13,6 +13,11 @@ import (
 	"github.com/OCAP2/extension/v5/pkg/a3interface"
 )
 
+// createStorageBackendFn is the production factory, kept as a seam so startup
+// can verify backend initialization failures without relying on filesystem or
+// database-specific failure behavior.
+var createStorageBackendFn = createStorageBackend
+
 // startStorage handles :STORAGE:INIT:. It answers with a :STORAGE:OK:
 // callback, or :STORAGE:ERROR: so the addon stops waiting for storage.
 func startStorage() {
@@ -56,7 +61,7 @@ func initStorage() error {
 		return nil
 	}
 
-	backend, err := createStorageBackend(storageCfg)
+	backend, err := createStorageBackendFn(storageCfg)
 	if err != nil {
 		Logger.Error("Failed to create storage backend", "error", err)
 		return err

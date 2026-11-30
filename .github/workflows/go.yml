@@ -29,7 +29,7 @@ jobs:
           cache: true
 
       - name: Run go vet
-        run: go vet ./internal/...
+        run: go vet ./...
 
       - name: Run tests
         # Use Go 1.20+ binary coverage format via GOCOVERDIR. Unlike the legacy
@@ -38,7 +38,7 @@ jobs:
         # instrumented by -coverpkg — no dedup workaround needed.
         run: |
           mkdir -p covdata
-          go test -cover -coverpkg=./internal/... ./internal/... -args -test.gocoverdir="$PWD/covdata"
+          go test -tags=ocap_abi_test -cover -coverpkg=./... ./... -args -test.gocoverdir="$PWD/covdata"
           go tool covdata textfmt -i=covdata -o=cover.out
 
       - name: Archive code coverage results
@@ -86,7 +86,9 @@ jobs:
 
       - name: Build x64 DLL
         run: |
-          docker run --rm -v "${{ github.workspace }}:/go/work" -w /go/work x1unix/go-mingw:1.26 \
+          docker build -t ocap-recorder-builder .
+          docker run --rm -v "${{ github.workspace }}:/go/work" -w /go/work \
+            -e GOOS=windows -e GOARCH=amd64 -e CGO_ENABLED=1 -e CC=x86_64-w64-mingw32-gcc ocap-recorder-builder \
             go build -buildvcs=false \
               -ldflags "-X main.BuildDate=$(date -u +'%Y-%m-%dT%H:%M:%SZ') -X main.BuildCommit=${{ github.sha }}" \
               -o dist/ocap_recorder_x64.dll -buildmode=c-shared ./cmd/ocap_recorder

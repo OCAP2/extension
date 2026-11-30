@@ -32,6 +32,14 @@ type Provider struct {
 // New creates a new OTel provider with the given configuration.
 // If OTel is disabled, returns a no-op provider.
 func New(cfg Config) (*Provider, error) {
+	return newProvider(cfg, stdoutlog.New, otlploghttp.New)
+}
+
+func newProvider(
+	cfg Config,
+	newFileExporter func(...stdoutlog.Option) (*stdoutlog.Exporter, error),
+	newOTLPExporter func(context.Context, ...otlploghttp.Option) (*otlploghttp.Exporter, error),
+) (*Provider, error) {
 	p := &Provider{
 		config: cfg,
 	}
@@ -42,30 +50,20 @@ func New(cfg Config) (*Provider, error) {
 
 	ctx := context.Background()
 
-	// Create resource with service name
-	res, err := resource.New(ctx,
-		resource.WithAttributes(
-			semconv.ServiceName(cfg.ServiceName),
-		),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create resource: %w", err)
-	}
+	res := resource.NewSchemaless(semconv.ServiceName(cfg.ServiceName))
 
-	var processors []sdklog.Processor
+	var exporters []sdklog.Exporter
 
 	// Always set up file-based log exporter when enabled
 	if cfg.LogWriter != nil {
-		fileExporter, err := stdoutlog.New(
+		fileExporter, err := newFileExporter(
 			stdoutlog.WithWriter(cfg.LogWriter),
 			stdoutlog.WithPrettyPrint(),
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create file log exporter: %w", err)
 		}
-		processors = append(processors, sdklog.NewBatchProcessor(fileExporter,
-			sdklog.WithExportTimeout(cfg.BatchTimeout),
-		))
+		exporters = append(exporters, fileExporter)
 	}
 
 	// Optionally set up OTLP exporter if endpoint is configured
@@ -77,16 +75,14 @@ func New(cfg Config) (*Provider, error) {
 			otlpOpts = append(otlpOpts, otlploghttp.WithInsecure())
 		}
 
-		otlpExporter, err := otlploghttp.New(ctx, otlpOpts...)
+		otlpExporter, err := newOTLPExporter(ctx, otlpOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create OTLP log exporter: %w", err)
 		}
-		processors = append(processors, sdklog.NewBatchProcessor(otlpExporter,
-			sdklog.WithExportTimeout(cfg.BatchTimeout),
-		))
+		exporters = append(exporters, otlpExporter)
 	}
 
-	if len(processors) == 0 {
+	if len(exporters) == 0 {
 		return nil, fmt.Errorf("OTel enabled but no log writer or endpoint configured")
 	}
 
@@ -94,8 +90,10 @@ func New(cfg Config) (*Provider, error) {
 	opts := []sdklog.LoggerProviderOption{
 		sdklog.WithResource(res),
 	}
-	for _, proc := range processors {
-		opts = append(opts, sdklog.WithProcessor(proc))
+	for _, exporter := range exporters {
+		// Start batch goroutines only after every exporter has initialized.
+		processor := sdklog.NewBatchProcessor(exporter, sdklog.WithExportTimeout(cfg.BatchTimeout))
+		opts = append(opts, sdklog.WithProcessor(processor))
 	}
 	p.logProvider = sdklog.NewLoggerProvider(opts...)
 

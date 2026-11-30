@@ -116,19 +116,5 @@ func (m *SlogManager) WriteLog(functionName, data, level string) {
 		return
 	}
 
-	lvl := parseLevel(level)
-
-	switch lvl {
-	case slog.LevelDebug:
-		m.logger.Debug(data, "function", functionName)
-	case slog.LevelInfo:
-		m.logger.Info(data, "function", functionName)
-	case slog.LevelWarn:
-		m.logger.Warn(data, "function", functionName)
-	case slog.LevelError:
-		m.logger.Error(data, "function", functionName)
-	default:
-		m.logger.Info(data, "function", functionName)
-	}
+	m.logger.Log(context.Background(), parseLevel(level), data, "function", functionName)
 }
-

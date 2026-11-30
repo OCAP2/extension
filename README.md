@@ -76,25 +76,28 @@ internal/
 
 ## Building
 
-Requires Docker with Linux containers.
+The [module](go.mod) requires Go 1.27.4. The builder image includes Go and C compilers for both targets.
+
+```bash
+docker build -t ocap-recorder-builder .
+```
 
 ### Windows DLL
 
 ```bash
-docker pull x1unix/go-mingw:1.24
-
-docker run --rm -v ${PWD}:/go/work -w /go/work x1unix/go-mingw:1.24 \
+docker run --rm -v "$PWD:/go/work" -w /go/work \
+  -e GOOS=windows -e GOARCH=amd64 -e CGO_ENABLED=1 -e CC=x86_64-w64-mingw32-gcc ocap-recorder-builder \
   go build -buildvcs=false -o dist/ocap_recorder_x64.dll -buildmode=c-shared ./cmd/ocap_recorder
 ```
 
 ### Linux .so
 
 ```bash
-docker run --rm -v ${PWD}:/go/work -w /go/work golang:1.24-bullseye \
+docker run --rm -v "$PWD:/go/work" -w /go/work -e CGO_ENABLED=1 ocap-recorder-builder \
   go build -buildvcs=false -o dist/ocap_recorder_x64.so -buildmode=c-shared ./cmd/ocap_recorder
 ```
 
-Uses Debian Bullseye (glibc 2.31) for broad compatibility with Linux game servers.
+The default Debian Bookworm build matches the release environment. For a build that targets Debian Bullseye (glibc 2.31), rebuild the image with `docker build --build-arg DEBIAN_RELEASE=bullseye -t ocap-recorder-builder .`.
 
 ## Configuration
 

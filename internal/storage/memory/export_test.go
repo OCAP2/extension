@@ -4,6 +4,7 @@ package memory
 import (
 	"compress/gzip"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -1435,6 +1436,16 @@ func TestWriteGzipJSON_CreateError(t *testing.T) {
 	err := writeGzipJSON(path, minimalMissionData())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create file")
+}
+
+func TestEndMissionReportsInvalidRecordingForBothEncodings(t *testing.T) {
+	for _, compress := range []bool{false, true} {
+		b := New(config.MemoryConfig{OutputDir: t.TempDir(), CompressOutput: compress}, nil)
+		mission := &core.Mission{MissionName: "Synthetic broken mission", StartTime: time.Now(), CaptureDelay: float32(math.NaN())}
+		require.NoError(t, b.StartMission(mission, &core.World{WorldName: "Altis"}))
+		require.ErrorContains(t, b.EndMission(""), "NaN")
+		require.Empty(t, b.lastExportPath)
+	}
 }
 
 func TestEndMission_ExportError(t *testing.T) {

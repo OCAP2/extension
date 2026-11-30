@@ -44,3 +44,15 @@ func TestWriteArmaCallback_NoSinkNoCallback(t *testing.T) {
 	err := WriteArmaCallback("ocap_recorder", ":FOO:", "bar")
 	assert.Error(t, err)
 }
+
+func TestWriteArmaCallbackEscapesSQFDelimiters(t *testing.T) {
+	var got []string
+	SetCallbackSinkForTest(func(_, _ string, data ...string) {
+		got = append(got, data...)
+	})
+	t.Cleanup(func() { SetCallbackSinkForTest(nil) })
+
+	assert.NoError(t, WriteArmaCallback("ocap_recorder", ":TEST:", `a"b'c[d]`))
+	assert.Equal(t, []string{`"a""b''c(d)"`}, got)
+	assert.NoError(t, WriteArmaCallback("ocap_recorder", ":EMPTY:"))
+}
