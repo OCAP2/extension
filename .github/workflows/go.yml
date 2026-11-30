@@ -111,8 +111,18 @@ jobs:
       pull-requests: write
 
     steps:
-      - uses: fgrosse/go-coverage-report@c4bf7e78d1379325814b4dd42d80e526082e788b # v1.5.0
+      - id: report
+        uses: fgrosse/go-coverage-report@c4bf7e78d1379325814b4dd42d80e526082e788b # v1.5.0
         with:
           coverage-artifact-name: "code-coverage"
           coverage-file-name: "cover.out"
           root-package: "github.com/OCAP2/extension/v5"
+          # A pull request from a fork gets a read-only token, so it cannot be
+          # commented on. Its report goes to the run summary instead.
+          skip-comment: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+
+      - name: Add coverage report to the run summary
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        env:
+          REPORT: ${{ steps.report.outputs.coverage_report }}
+        run: printf '%s\n' "$REPORT" >> "$GITHUB_STEP_SUMMARY"
