@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/embedded"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -112,8 +113,8 @@ func TestDispatcher_BufferedDropsWhenFull(t *testing.T) {
 	// Fill the queue (2 items) + 1 being processed
 	_, err := d.Dispatch(Event{Command: ":FULL:"}) // being processed
 	require.NoError(t, err)
-	time.Sleep(10 * time.Millisecond) // let goroutine pick up the first event
-	_, err = d.Dispatch(Event{Command: ":FULL:"})  // queued
+	time.Sleep(10 * time.Millisecond)             // let goroutine pick up the first event
+	_, err = d.Dispatch(Event{Command: ":FULL:"}) // queued
 	require.NoError(t, err)
 	_, err = d.Dispatch(Event{Command: ":FULL:"}) // queued
 	require.NoError(t, err)
@@ -584,6 +585,7 @@ type failingMeter struct {
 	noop.Meter
 	failOn       string // "gauge", "callback", "processed", "dropped"
 	counterCalls int
+	callback     metric.Callback
 }
 
 func (m *failingMeter) Int64ObservableGauge(name string, opts ...metric.Int64ObservableGaugeOption) (metric.Int64ObservableGauge, error) {
@@ -597,6 +599,7 @@ func (m *failingMeter) RegisterCallback(cb metric.Callback, instruments ...metri
 	if m.failOn == "callback" {
 		return nil, fmt.Errorf("callback registration failed")
 	}
+	m.callback = cb
 	return m.Meter.RegisterCallback(cb, instruments...)
 }
 
@@ -648,6 +651,46 @@ func TestNew_MeterErrors(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantError)
 		})
 	}
+}
+
+type gaugeObservation struct {
+	metric.Observer
+	size   int64
+	called bool
+}
+
+func (o *gaugeObservation) ObserveInt64(_ metric.Int64Observable, value int64, _ ...metric.ObserveOption) {
+	o.size = value
+	o.called = true
+}
+
+func TestNewObservesBufferedQueueSize(t *testing.T) {
+	m := &failingMeter{}
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(&failingMeterProvider{meter: m})
+	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+	d, err := New(&testLogger{})
+	require.NoError(t, err)
+	require.NotNil(t, m.callback)
+
+	command := ":SYNTHETIC:QUEUE:"
+	d.buffers[command] = make(chan Event, 2)
+	d.buffers[command] <- Event{Command: command}
+	var observed gaugeObservation
+	require.NoError(t, m.callback(t.Context(), &observed))
+	require.True(t, observed.called)
+	require.EqualValues(t, 1, observed.size)
+}
+
+func TestSafeHandleLogsBufferedHandlerFailure(t *testing.T) {
+	logger := &testLogger{}
+	d := &Dispatcher{logger: logger, processed: noop.Int64Counter{}}
+	d.safeHandle("synthetic", attribute.String("command", "synthetic"), func(Event) (any, error) {
+		return nil, fmt.Errorf("synthetic handler failure")
+	}, Event{Command: "synthetic"})
+	require.Len(t, logger.messages, 1)
+	require.Contains(t, logger.messages[0], "buffered handler failed")
+	require.Contains(t, logger.messages[0], "synthetic handler failure")
 }
 
 // Ensure failingMeterProvider satisfies metric.MeterProvider.

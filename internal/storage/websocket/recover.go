@@ -153,7 +153,7 @@ func recoverable(dir string) bool {
 
 // spoolSegments lists a spool's segment files in sequence order.
 func spoolSegments(dir string) ([]string, time.Time, error) {
-	entries, err := os.ReadDir(dir)
+	entries, err := spoolReadDir(dir)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -189,7 +189,11 @@ func scanSegment(path string, fn func(seq uint64, data []byte) error) error {
 		return err
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(f, 256<<10)
+	return scanRecords(bufio.NewReaderSize(f, 256<<10), fn)
+}
+
+// scanRecords calls fn for every record read from r, in order.
+func scanRecords(r io.Reader, fn func(seq uint64, data []byte) error) error {
 	var header [spoolHeaderBytes]byte
 	for {
 		if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -453,7 +457,7 @@ func markRecovered(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	fields["recovered"] = json.RawMessage("true")
-	raw, err := json.Marshal(fields)
+	raw, err := jsonMarshal(fields)
 	if err != nil {
 		return nil, err
 	}

@@ -79,47 +79,25 @@ func (c *Client) Upload(filePath string, meta core.UploadMetadata) error {
 	}
 	defer func() { _ = file.Close() }()
 
-	// Create multipart form
 	pr, pw := io.Pipe()
 	writer := multipart.NewWriter(pw)
-
-	// Write form fields and file in goroutine
-	errCh := make(chan error, 1)
-	go func() {
-		defer func() { _ = pw.Close() }()
-		defer func() { _ = writer.Close() }()
-
-		// Form fields
-		_ = writer.WriteField("secret", c.apiKey)
-		_ = writer.WriteField("filename", filepath.Base(filePath))
-		_ = writer.WriteField("worldName", meta.WorldName)
-		_ = writer.WriteField("missionName", meta.MissionName)
-		_ = writer.WriteField("missionDuration", fmt.Sprintf("%f", meta.MissionDuration))
-		_ = writer.WriteField("tag", meta.Tag)
-		if len(meta.FocusRanges) > 0 {
-			first := meta.FocusRanges[0]
-			_ = writer.WriteField("focusStart", strconv.FormatUint(uint64(first.Start), 10))
-			_ = writer.WriteField("focusEnd", strconv.FormatUint(uint64(first.End), 10))
-		}
-
-		// File
-		part, err := writer.CreateFormFile("file", filepath.Base(filePath))
-		if err != nil {
-			errCh <- fmt.Errorf("failed to create form file: %w", err)
-			return
-		}
-		if _, err := io.Copy(part, file); err != nil {
-			errCh <- fmt.Errorf("failed to copy file: %w", err)
-			return
-		}
-		errCh <- nil
-	}()
-
 	req, err := http.NewRequest(http.MethodPost, c.baseURL+"/v1/operations/add", pr)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	var writeErr error
+	written := make(chan struct{})
+	go func() {
+		defer close(written)
+		writeErr = writeUpload(writer, file, filepath.Base(filePath), c.apiKey, meta)
+		_ = pw.CloseWithError(writeErr)
+	}()
+	defer func() {
+		_ = pr.Close()
+		<-written
+	}()
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -127,13 +105,46 @@ func (c *Client) Upload(filePath string, meta core.UploadMetadata) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// Check goroutine error
-	if writeErr := <-errCh; writeErr != nil {
-		return writeErr
+	if resp.StatusCode != http.StatusOK {
+		// A server can reject the upload before it consumes the request body.
+		_ = pr.Close()
+		return fmt.Errorf("upload returned status %d", resp.StatusCode)
+	}
+	<-written
+	return writeErr
+}
+
+func writeUpload(writer *multipart.Writer, file io.Reader, filename, secret string, meta core.UploadMetadata) error {
+	fields := [][2]string{
+		{"secret", secret},
+		{"filename", filename},
+		{"worldName", meta.WorldName},
+		{"missionName", meta.MissionName},
+		{"missionDuration", fmt.Sprintf("%f", meta.MissionDuration)},
+		{"tag", meta.Tag},
+	}
+	if len(meta.FocusRanges) > 0 {
+		first := meta.FocusRanges[0]
+		fields = append(fields,
+			[2]string{"focusStart", strconv.FormatUint(uint64(first.Start), 10)},
+			[2]string{"focusEnd", strconv.FormatUint(uint64(first.End), 10)},
+		)
+	}
+	for _, field := range fields {
+		if err := writer.WriteField(field[0], field[1]); err != nil {
+			return fmt.Errorf("failed to write form field %s: %w", field[0], err)
+		}
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("upload returned status %d", resp.StatusCode)
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		return fmt.Errorf("failed to create form file: %w", err)
+	}
+	if _, err := io.Copy(part, file); err != nil {
+		return fmt.Errorf("failed to copy file: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return fmt.Errorf("failed to complete form: %w", err)
 	}
 	return nil
 }

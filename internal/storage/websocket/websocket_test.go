@@ -2,10 +2,13 @@ package websocket
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -831,4 +834,51 @@ func TestReconnectAfterServerRestart(t *testing.T) {
 
 	assert.GreaterOrEqual(t, types[streaming.TypeStartMission], 1, "start_mission should be replayed on reconnect")
 	assert.GreaterOrEqual(t, types[streaming.TypeAddSoldier], 1, "message after reconnect should arrive")
+}
+
+func TestEncodeEnvelopeRejectsInvalidPayload(t *testing.T) {
+	_, err := encodeEnvelope(streaming.TypeSoldierState, json.RawMessage("{"), 1)
+	require.ErrorContains(t, err, fmt.Sprintf("marshal %s envelope", streaming.TypeSoldierState))
+}
+
+func TestStartMissionFailures(t *testing.T) {
+	mission := func() *core.Mission { return &core.Mission{MissionName: "Synthetic mission", CaptureDelay: 1} }
+	world := &core.World{WorldName: "altis"}
+	backend := func(t *testing.T, cfg Config) *Backend {
+		cfg.URL = closedURL(t)
+		b := New(cfg)
+		t.Cleanup(func() { _ = b.Close() })
+		return b
+	}
+
+	t.Run("redial", func(t *testing.T) {
+		b := backend(t, Config{})
+		b.mu.Lock()
+		b.restart = true // the previous mission ended and its server closed the socket
+		b.mu.Unlock()
+		require.ErrorContains(t, b.StartMission(mission(), world), "websocket dial failed")
+	})
+
+	t.Run("start payload", func(t *testing.T) {
+		m := mission()
+		m.CaptureDelay = float32(math.NaN())
+		err := backend(t, Config{}).StartMission(m, world)
+		require.ErrorContains(t, err, fmt.Sprintf("marshal %s payload", streaming.TypeStartMission))
+	})
+
+	t.Run("resume envelope", func(t *testing.T) {
+		b := backend(t, Config{})
+		failMarshal(t, isType[streaming.ResumePayload])
+		require.ErrorIs(t, b.StartMission(mission(), world), errSyntheticMarshal)
+	})
+
+	t.Run("start not logged", func(t *testing.T) {
+		spoolDir := t.TempDir()
+		b := backend(t, Config{SpoolDir: spoolDir, SpoolMaxBytes: 1, BufferBytes: 1})
+		require.ErrorIs(t, b.StartMission(mission(), world), errBufferFull, "fits neither the spool nor memory")
+		entries, err := os.ReadDir(spoolDir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "the spool of a mission that never started is removed")
+		assert.False(t, b.recording())
+	})
 }

@@ -1,11 +1,14 @@
 package postgres
 
 import (
+	"database/sql"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/OCAP2/extension/v5/internal/cache"
+	"github.com/OCAP2/extension/v5/internal/config"
 	"github.com/OCAP2/extension/v5/internal/logging"
 	"github.com/OCAP2/extension/v5/internal/model"
 	"github.com/OCAP2/extension/v5/internal/queue"
@@ -15,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	"gorm.io/gorm/callbacks"
 )
 
 // newTestBackend creates a Backend with no DB (queue-only mode for unit testing).
@@ -58,6 +62,144 @@ func TestInitClose(t *testing.T) {
 
 	err = b.Close()
 	require.NoError(t, err)
+}
+
+func TestInitConnectFailure(t *testing.T) {
+	original := connectPostgres
+	connectPostgres = func(config.PostgresConfig) (*gorm.DB, error) { return nil, errors.New("synthetic connect failure") }
+	t.Cleanup(func() { connectPostgres = original })
+	backend := New(Dependencies{EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+	require.ErrorContains(t, backend.Init(), "failed to connect to postgres")
+}
+
+func TestConnectSyntheticSQLConnections(t *testing.T) {
+	original := openPostgresGORM
+	t.Cleanup(func() { openPostgresGORM = original })
+
+	t.Run("open failure", func(t *testing.T) {
+		openPostgresGORM = func(gorm.Dialector, *gorm.Config) (*gorm.DB, error) {
+			return nil, errors.New("synthetic open failure")
+		}
+		_, err := Connect(config.PostgresConfig{})
+		require.ErrorContains(t, err, "synthetic open failure")
+	})
+	t.Run("sql handle failure", func(t *testing.T) {
+		originalHandle := gormDBHandle
+		gormDBHandle = func(*gorm.DB) (*sql.DB, error) { return nil, errors.New("synthetic sql handle failure") }
+		t.Cleanup(func() { gormDBHandle = originalHandle })
+		openPostgresGORM = func(gorm.Dialector, *gorm.Config) (*gorm.DB, error) {
+			return &gorm.DB{}, nil
+		}
+		_, err := Connect(config.PostgresConfig{})
+		require.ErrorContains(t, err, "failed to access sql interface")
+	})
+
+	t.Run("ping failure", func(t *testing.T) {
+		openPostgresGORM = func(gorm.Dialector, *gorm.Config) (*gorm.DB, error) {
+			db, err := gorm.Open(sqlite.Open("file::memory:"), &gorm.Config{})
+			if err != nil {
+				return nil, err
+			}
+			sqlDB, err := db.DB()
+			if err != nil {
+				return nil, err
+			}
+			require.NoError(t, sqlDB.Close())
+			return db, nil
+		}
+		_, err := Connect(config.PostgresConfig{})
+		require.ErrorContains(t, err, "failed to validate connection")
+	})
+
+	t.Run("valid connection", func(t *testing.T) {
+		var db *gorm.DB
+		openPostgresGORM = func(gorm.Dialector, *gorm.Config) (*gorm.DB, error) {
+			var err error
+			db, err = gorm.Open(sqlite.Open("file::memory:"), &gorm.Config{})
+			return db, err
+		}
+		got, err := Connect(config.PostgresConfig{})
+		require.NoError(t, err)
+		require.Same(t, db, got)
+		sqlDB, err := got.DB()
+		require.NoError(t, err)
+		require.Equal(t, 10, sqlDB.Stats().MaxOpenConnections)
+		require.NoError(t, sqlDB.Close())
+	})
+}
+
+func TestSetupDBFailureBranches(t *testing.T) {
+	db := newTestDB(t)
+	backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+
+	t.Run("group info insert", func(t *testing.T) {
+		original := groupInfoInserter
+		groupInfoInserter = func(*gorm.DB, *model.OcapInfo) error { return errors.New("synthetic info failure") }
+		t.Cleanup(func() { groupInfoInserter = original })
+		require.NoError(t, db.Migrator().DropTable(&model.OcapInfo{}))
+		require.ErrorContains(t, backend.setupDB(), "failed to create ocap_info entry")
+	})
+
+	t.Run("PostGIS error", func(t *testing.T) {
+		originalName := databaseName
+		databaseName = func(*gorm.DB) string { return "postgres" }
+		t.Cleanup(func() { databaseName = originalName })
+		require.ErrorContains(t, backend.setupDB(), "failed to create PostGIS Extension")
+	})
+	t.Run("PostGIS success", func(t *testing.T) {
+		originalName := databaseName
+		databaseName = func(*gorm.DB) string { return "postgres" }
+		t.Cleanup(func() { databaseName = originalName })
+		raw := db.Callback().Raw()
+		executed := false
+		require.NoError(t, raw.Replace("gorm:raw", func(tx *gorm.DB) {
+			if tx.Statement.SQL.String() == "CREATE Extension IF NOT EXISTS postgis;" {
+				executed = true
+				return
+			}
+			callbacks.RawExec(tx)
+		}))
+		t.Cleanup(func() { require.NoError(t, raw.Replace("gorm:raw", callbacks.RawExec)) })
+		require.NoError(t, backend.setupDB())
+		require.True(t, executed)
+	})
+
+	t.Run("schema migration error", func(t *testing.T) {
+		original := schemaMigrator
+		schemaMigrator = func(*gorm.DB) error { return errors.New("synthetic migration failure") }
+		t.Cleanup(func() { schemaMigrator = original })
+		require.ErrorContains(t, backend.setupDB(), "failed to migrate schema")
+	})
+}
+
+func TestInitSetupFailure(t *testing.T) {
+	db := newTestDB(t)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+	backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+	require.ErrorContains(t, backend.Init(), "failed to setup DB")
+}
+
+func TestInitWithSyntheticConnection(t *testing.T) {
+	original := connectPostgres
+	connectPostgres = func(config.PostgresConfig) (*gorm.DB, error) {
+		return gorm.Open(sqlite.Open("file::memory:"), &gorm.Config{SkipDefaultTransaction: true})
+	}
+	t.Cleanup(func() { connectPostgres = original })
+	backend := New(Dependencies{EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+	require.NoError(t, backend.Init())
+	require.True(t, backend.dbReady)
+	require.NoError(t, backend.Close())
+}
+
+func TestSetupDBAutoMigrateFailure(t *testing.T) {
+	db := newTestDB(t)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+	backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+	require.ErrorContains(t, backend.setupDB(), "failed to auto-migrate OcapInfo")
 }
 
 func TestAddSoldier_QueuesToInternalQueue(t *testing.T) {
@@ -162,8 +304,8 @@ func TestRecordProjectileEvent_QueuesToInternalQueue(t *testing.T) {
 		FirerObjectID: 1,
 		CaptureFrame:  620,
 		Trajectory: []core.TrajectoryPoint{
-			{Position: core.Position3D{X: 100, Y: 200, Z: 10}, FrameNum:620},
-			{Position: core.Position3D{X: 110, Y: 210, Z: 11}, FrameNum:621},
+			{Position: core.Position3D{X: 100, Y: 200, Z: 10}, FrameNum: 620},
+			{Position: core.Position3D{X: 110, Y: 210, Z: 11}, FrameNum: 621},
 		},
 	}
 
@@ -433,6 +575,41 @@ func TestStartMission_WithDB(t *testing.T) {
 	assert.Equal(t, uint64(mission2.ID), b.missionID.Load(), "missionID should update to latest")
 }
 
+func TestStartMissionFailures(t *testing.T) {
+	t.Run("addon lookup", func(t *testing.T) {
+		db := newTestDB(t)
+		require.NoError(t, db.Migrator().DropTable(&model.Addon{}))
+		backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+		mission := &core.Mission{Addons: []core.Addon{{Name: "missing table"}}}
+		err := backend.StartMission(mission, &core.World{WorldName: "Altis"})
+		require.ErrorContains(t, err, "failed to find addon")
+	})
+
+	t.Run("addon create", func(t *testing.T) {
+		db := newTestDB(t)
+		require.NoError(t, db.Exec(`CREATE TRIGGER reject_addon BEFORE INSERT ON addons BEGIN SELECT RAISE(FAIL, 'addon rejected'); END`).Error)
+		backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+		err := backend.StartMission(&core.Mission{Addons: []core.Addon{{Name: "blocked"}}}, &core.World{WorldName: "Altis"})
+		require.ErrorContains(t, err, "failed to create addon")
+	})
+
+	t.Run("world insert", func(t *testing.T) {
+		db := newTestDB(t)
+		require.NoError(t, db.Exec(`CREATE TRIGGER reject_world BEFORE INSERT ON worlds BEGIN SELECT RAISE(FAIL, 'world rejected'); END`).Error)
+		backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+		err := backend.StartMission(&core.Mission{}, &core.World{WorldName: "Altis"})
+		require.ErrorContains(t, err, "failed to get or insert world")
+	})
+
+	t.Run("mission insert", func(t *testing.T) {
+		db := newTestDB(t)
+		require.NoError(t, db.Exec(`CREATE TRIGGER reject_mission BEFORE INSERT ON missions BEGIN SELECT RAISE(FAIL, 'mission rejected'); END`).Error)
+		backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+		err := backend.StartMission(&core.Mission{}, &core.World{WorldName: "Altis"})
+		require.ErrorContains(t, err, "failed to insert new mission")
+	})
+}
+
 func TestSetMissionID(t *testing.T) {
 	b := newTestBackend()
 	b.Init() //nolint:errcheck // Init fails (no postgres) but queues are created for testing
@@ -678,6 +855,31 @@ func TestAddMarker_WithDB(t *testing.T) {
 	assert.Equal(t, int64(1), count)
 }
 
+func TestAddMarker_DBFailure(t *testing.T) {
+	db := newTestDB(t)
+	require.NoError(t, db.Exec(`CREATE TRIGGER reject_marker BEFORE INSERT ON markers BEGIN SELECT RAISE(FAIL, 'marker rejected'); END`).Error)
+	backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+	require.NoError(t, backend.Init())
+	t.Cleanup(func() { require.NoError(t, backend.Close()) })
+	_, err := backend.AddMarker(&core.Marker{MarkerName: "blocked"})
+	require.ErrorContains(t, err, "failed to insert marker")
+}
+
+func TestDeleteMarker_WithDB(t *testing.T) {
+	db := newTestDB(t)
+	require.NoError(t, db.Create(&model.Mission{MissionName: "test"}).Error)
+	marker := model.Marker{MissionID: 1, MarkerName: "delete me"}
+	require.NoError(t, db.Create(&marker).Error)
+	backend := New(Dependencies{DB: db, EntityCache: cache.NewEntityCache(), MarkerCache: cache.NewMarkerCache(), LogManager: logging.NewSlogManager()})
+	backend.queues = newQueues()
+	backend.deps.MarkerCache.Set(marker.MarkerName, marker.ID)
+	require.NoError(t, backend.DeleteMarker(&core.DeleteMarker{Name: marker.MarkerName, EndFrame: 12}))
+	require.Equal(t, 1, backend.queues.MarkerStates.Len())
+	var deleted bool
+	require.NoError(t, db.Model(&model.Marker{}).Where("id = ?", marker.ID).Select("is_deleted").Scan(&deleted).Error)
+	require.True(t, deleted)
+}
+
 func TestStartDBWriters_DrainsQueues(t *testing.T) {
 	db := newTestDB(t)
 
@@ -699,7 +901,15 @@ func TestStartDBWriters_DrainsQueues(t *testing.T) {
 	require.NoError(t, b.AddVehicle(&core.Vehicle{ID: 2, ClassName: "Humvee"}))
 	require.NoError(t, b.RecordSoldierState(&core.SoldierState{SoldierID: 1}))
 	require.NoError(t, b.RecordVehicleState(&core.VehicleState{VehicleID: 2}))
-	require.NoError(t, b.RecordProjectileEvent(&core.ProjectileEvent{FirerObjectID: 1, CaptureFrame: 1}))
+	markerID, err := b.AddMarker(&core.Marker{MarkerName: "area", MarkerType: "ELLIPSE"})
+	require.NoError(t, err)
+	require.NoError(t, b.RecordMarkerState(&core.MarkerState{MarkerID: markerID, CaptureFrame: 1}))
+	b.queues.Markers.Push(model.Marker{MissionID: 1, MarkerName: "queued marker"})
+	b.queues.ProjectileEvents.Push(model.ProjectileEvent{
+		FirerObjectID: 1, CaptureFrame: 1,
+		HitSoldiers: []model.ProjectileHitsSoldier{{SoldierObjectID: 1}},
+		HitVehicles: []model.ProjectileHitsVehicle{{VehicleObjectID: 2}},
+	})
 	require.NoError(t, b.RecordGeneralEvent(&core.GeneralEvent{Name: "connected", Message: "Player1"}))
 	require.NoError(t, b.RecordKillEvent(&core.KillEvent{CaptureFrame: 1}))
 	require.NoError(t, b.RecordChatEvent(&core.ChatEvent{Message: "hello", CaptureFrame: 1}))
@@ -721,4 +931,13 @@ func TestStartDBWriters_DrainsQueues(t *testing.T) {
 		db.Model(&model.PlacedObjectEvent{}).Count(&placedEventCount)
 		return soldierCount > 0 && vehicleCount > 0 && generalCount > 0 && fpsCount > 0 && placedCount > 0 && placedEventCount > 0
 	}, 5*time.Second, 100*time.Millisecond, "all queued records should be written to DB")
+}
+
+func TestStartDBWritersWaitsForDBReadyAndStops(t *testing.T) {
+	backend := newTestBackend()
+	backend.queues = newQueues()
+	backend.stopChan = make(chan struct{})
+	backend.startDBWriters()
+	time.Sleep(1100 * time.Millisecond)
+	require.NoError(t, backend.Close())
 }

@@ -22,13 +22,17 @@ type spoolLock struct {
 	f *os.File
 }
 
+// lockFileFn is lockFile; tests replace it, as locking an open file fails only
+// when another holder has it.
+var lockFileFn = lockFile
+
 // tryLockSpool takes the lock on dir without waiting.
 func tryLockSpool(dir string) (*spoolLock, error) {
 	f, err := os.OpenFile(filepath.Join(dir, spoolLockFile), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	if err := lockFile(f); err != nil {
+	if err := lockFileFn(f); err != nil {
 		_ = f.Close()
 		if errors.Is(err, errLockHeld) {
 			return nil, errSpoolLocked

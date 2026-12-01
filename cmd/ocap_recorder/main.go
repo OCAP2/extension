@@ -9,6 +9,7 @@ import "C" // This is required to import the C code
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -30,8 +31,8 @@ import (
 	"github.com/OCAP2/extension/v5/pkg/a3interface"
 
 	"github.com/spf13/viper"
-	"go.uber.org/automaxprocs/maxprocs"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.uber.org/automaxprocs/maxprocs"
 )
 
 // module defs - can be set at build time via ldflags
@@ -91,7 +92,7 @@ var (
 
 	// storageReady is closed when storage (DB or memory) is initialized and ready
 	storageReady     = make(chan struct{})
-	storageReadyOnce sync.Once
+	storageReadyOnce = &sync.Once{}
 	// missionLoadedAt is when the last :STORAGE:INIT:, sent on every
 	// mission load, was dispatched. Compared with Before, which uses the
 	// monotonic clock, so a wall clock stepping back does not matter.
@@ -106,19 +107,41 @@ var (
 	storageBackend storage.Backend
 
 	// API client for OCAP web frontend
-	apiClient *api.Client
+	apiClient         *api.Client
+	apiClientMu       sync.RWMutex
+	apiClientInitDone = make(chan struct{})
 )
 
 // init is run automatically when the module is loaded
 func init() {
+	initializeRecorder(recorderStartupDependencies{
+		getArmaDir:    a3interface.GetArmaDir,
+		getModulePath: a3interface.GetModulePath,
+		loadConfig:    loadConfig,
+		setMaxProcs:   maxprocs.Set,
+	})
+	go func() {
+		defer close(apiClientInitDone)
+		initAPIClient()
+	}()
+}
+
+type recorderStartupDependencies struct {
+	getArmaDir    func() (string, error)
+	getModulePath func() string
+	loadConfig    func() error
+	setMaxProcs   func(...maxprocs.Option) (func(), error)
+}
+
+func initializeRecorder(deps recorderStartupDependencies) {
 	var err error
 
-	ArmaDir, err = a3interface.GetArmaDir()
+	ArmaDir, err = deps.getArmaDir()
 	if err != nil {
 		panic(err)
 	}
 
-	ModulePath = a3interface.GetModulePath()
+	ModulePath = deps.getModulePath()
 	ModuleFolder = filepath.Dir(ModulePath)
 
 	// if the module dir is not the a3 root, we want to assume the addon folder has been renamed and adjust it accordingly
@@ -150,7 +173,7 @@ func init() {
 	Logger = SlogManager.Logger()
 
 	// load config
-	err = loadConfig()
+	err = deps.loadConfig()
 	if err != nil {
 		Logger.Warn("Failed to load config, using defaults!", "error", err)
 	} else {
@@ -186,11 +209,15 @@ func init() {
 	// Initialize OTel provider if enabled (after log file is created)
 	otelCfg := config.GetOTelConfig()
 	if otelCfg.Enabled {
+		var otelLogWriter io.Writer
+		if OcapLogFile != nil {
+			otelLogWriter = OcapLogFile
+		}
 		OTelProvider, err = intOtel.New(intOtel.Config{
 			Enabled:      otelCfg.Enabled,
 			ServiceName:  otelCfg.ServiceName,
 			BatchTimeout: otelCfg.BatchTimeout,
-			LogWriter:    OcapLogFile,      // Write OTel logs to file
+			LogWriter:    otelLogWriter,    // Write OTel logs to file when available
 			Endpoint:     otelCfg.Endpoint, // Optional OTLP endpoint
 			Insecure:     otelCfg.Insecure,
 		})
@@ -228,7 +255,7 @@ func init() {
 	// actual CPU allowance instead of the host's total core count.
 	// Falls back to runtime.NumCPU() when there is no cgroup quota
 	// (bare-metal, macOS, Windows).
-	undo, err := maxprocs.Set(maxprocs.Logger(func(format string, args ...any) {
+	undo, err := deps.setMaxProcs(maxprocs.Logger(func(format string, args ...any) {
 		Logger.Info(fmt.Sprintf("automaxprocs: "+format, args...))
 	}))
 	if err != nil {
@@ -258,8 +285,6 @@ func init() {
 
 	// Initialize parser (no DB dependency)
 	parserService = parser.NewParser(Logger)
-
-	go initAPIClient()
 }
 
 func initExtension() {
@@ -273,13 +298,17 @@ func initExtension() {
 	}
 }
 
+// createEarlyDispatcherFn keeps the startup failure path independently
+// verifiable; the production implementation remains dispatcher.New.
+var createEarlyDispatcherFn = dispatcher.New
+
 func setupA3Interface() (err error) {
 	a3interface.SetVersion(BuildVersion)
 
 	// Create early dispatcher for commands that don't need DB/workers
 	// This ensures :SYS:VERSION:, :SYS:INIT:, etc. work immediately when the DLL loads
 	dispatcherLogger := logging.NewDispatcherLogger(Logger)
-	earlyDispatcher, err := dispatcher.New(dispatcherLogger)
+	earlyDispatcher, err := createEarlyDispatcherFn(dispatcherLogger)
 	if err != nil {
 		return fmt.Errorf("failed to create early dispatcher: %w", err)
 	}
@@ -304,11 +333,14 @@ func initAPIClient() {
 		return
 	}
 
-	apiClient = api.NewWithConfig(apiCfg.ServerURL, apiCfg.APIKey, api.ClientConfig{
+	client := api.NewWithConfig(apiCfg.ServerURL, apiCfg.APIKey, api.ClientConfig{
 		UploadTimeout: apiCfg.UploadTimeout,
 	})
+	apiClientMu.Lock()
+	apiClient = client
+	apiClientMu.Unlock()
 
-	if err := apiClient.Healthcheck(); err != nil {
+	if err := client.Healthcheck(); err != nil {
 		Logger.Info("OCAP Frontend is offline", "error", err)
 	} else {
 		Logger.Info("OCAP Frontend is online")
@@ -463,7 +495,10 @@ func registerLifecycleHandlers(d *dispatcher.Dispatcher) {
 			tag = util.FixEscapeQuotes(util.TrimQuotes(e.Args[0]))
 		}
 		Logger.Info("Received :MISSION:SAVE: command, queuing async save", "tag", tag)
-		return triggerMissionSave(saveState, storageBackend, apiClient, tag)
+		apiClientMu.RLock()
+		client := apiClient
+		apiClientMu.RUnlock()
+		return triggerMissionSave(saveState, storageBackend, client, tag)
 	})
 
 	// The addon ended a recording without saving it, for example one shorter

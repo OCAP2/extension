@@ -3,6 +3,7 @@ package memory
 
 import (
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -55,25 +56,21 @@ func (b *Backend) exportJSON() error {
 	return nil
 }
 
-func writeJSON(path string, data *v1.MissionData) error {
+func writeJSON(path string, data *v1.MissionData) (err error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-
+	defer func() { err = errors.Join(err, f.Close()) }()
 	return v1.Stream(f, data)
 }
 
-func writeGzipJSON(path string, data *v1.MissionData) error {
+func writeGzipJSON(path string, data *v1.MissionData) (err error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return fmt.Errorf("failed to create file: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-
 	gzWriter := gzip.NewWriter(f)
-	defer func() { _ = gzWriter.Close() }()
-
+	defer func() { err = errors.Join(err, gzWriter.Close(), f.Close()) }()
 	return v1.Stream(gzWriter, data)
 }

@@ -12,11 +12,14 @@ import (
 	"github.com/OCAP2/extension/v5/internal/cache"
 	"github.com/OCAP2/extension/v5/internal/database"
 	"github.com/OCAP2/extension/v5/internal/logging"
-	"github.com/OCAP2/extension/v5/pkg/core"
 	pgstorage "github.com/OCAP2/extension/v5/internal/storage/postgres"
+	"github.com/OCAP2/extension/v5/pkg/core"
 
 	"gorm.io/gorm"
 )
+
+var newSQLiteDB = database.GetSqliteDBStandalone
+var initPostgresBackend = func(backend *pgstorage.Backend) error { return backend.Init() }
 
 // Config holds configuration for the SQLite storage backend.
 type Config struct {
@@ -35,7 +38,7 @@ type Backend struct {
 
 // New creates a new SQLite storage backend.
 func New(cfg Config, entityCache *cache.EntityCache, markerCache *cache.MarkerCache, logManager *logging.SlogManager) (*Backend, error) {
-	db, err := database.GetSqliteDBStandalone("")
+	db, err := newSQLiteDB("")
 	if err != nil {
 		return nil, fmt.Errorf("failed to create in-memory SQLite DB: %w", err)
 	}
@@ -58,7 +61,7 @@ func New(cfg Config, entityCache *cache.EntityCache, markerCache *cache.MarkerCa
 
 // Init initializes the embedded GORM backend and starts the dump goroutine.
 func (b *Backend) Init() error {
-	if err := b.Backend.Init(); err != nil {
+	if err := initPostgresBackend(b.Backend); err != nil {
 		return err
 	}
 

@@ -3,10 +3,17 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/OCAP2/extension/v5/internal/api"
+	intOtel "github.com/OCAP2/extension/v5/internal/otel"
 	"github.com/OCAP2/extension/v5/internal/storage"
 	"github.com/OCAP2/extension/v5/pkg/a3interface"
 	"github.com/OCAP2/extension/v5/pkg/core"
@@ -125,7 +132,18 @@ func newTestSaveState() *missionSaveState {
 	return &missionSaveState{}
 }
 
+func configureMissionSaveDiagnostics(t *testing.T) {
+	t.Helper()
+	oldLogger, oldProvider := Logger, OTelProvider
+	Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	OTelProvider, _ = intOtel.New(intOtel.Config{})
+	t.Cleanup(func() {
+		Logger, OTelProvider = oldLogger, oldProvider
+	})
+}
+
 func TestRunMissionSave_SuccessWithoutUpload(t *testing.T) {
+	configureMissionSaveDiagnostics(t)
 	rec := &callbackRecorder{}
 	a3interface.SetCallbackSinkForTest(rec.sink)
 	t.Cleanup(func() { a3interface.SetCallbackSinkForTest(nil) })
@@ -143,6 +161,83 @@ func TestRunMissionSave_SuccessWithoutUpload(t *testing.T) {
 	assert.Equal(t, `"ok"`, cb.data[0])
 	assert.Equal(t, `"recordings/test.json.gz"`, cb.data[1])
 	assert.False(t, state.inFlight.Load())
+}
+
+func TestTriggerMissionSaveRejectsNilBackend(t *testing.T) {
+	_, err := triggerMissionSave(newTestSaveState(), nil, nil, "")
+	require.EqualError(t, err, "no storage backend configured")
+}
+
+func TestRunMissionSave_UploadSuccess(t *testing.T) {
+	configureMissionSaveDiagnostics(t)
+	var gotRequest bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRequest = true
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/api/v1/operations/add", r.URL.Path)
+		assert.NoError(t, r.ParseMultipartForm(1<<20))
+		assert.Equal(t, "test-key", r.FormValue("secret"))
+		assert.Equal(t, "operation.json.gz", r.FormValue("filename"))
+		assert.Equal(t, "Altis", r.FormValue("worldName"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	recording := t.TempDir() + "/operation.json.gz"
+	require.NoError(t, os.WriteFile(recording, []byte("synthetic recording"), 0o600))
+	backend := &fakeBackend{
+		path: recording,
+		meta: core.UploadMetadata{WorldName: "Altis", MissionName: "test"},
+	}
+	rec := &callbackRecorder{}
+	a3interface.SetCallbackSinkForTest(rec.sink)
+	t.Cleanup(func() { a3interface.SetCallbackSinkForTest(nil) })
+
+	runMissionSaveWorker(newTestSaveState(), backend, api.New(server.URL, "test-key"), "")
+	require.True(t, gotRequest)
+	cb := rec.wait(t, ":MISSION:SAVED:")
+	require.Len(t, cb.data, 2)
+	assert.Equal(t, `"ok"`, cb.data[0])
+	assert.Equal(t, `"`+recording+`"`, cb.data[1])
+}
+
+func TestRunMissionSave_UploadFailureReportsPartial(t *testing.T) {
+	configureMissionSaveDiagnostics(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+
+	recording := t.TempDir() + "/operation.json.gz"
+	require.NoError(t, os.WriteFile(recording, []byte("synthetic recording"), 0o600))
+	rec := &callbackRecorder{}
+	a3interface.SetCallbackSinkForTest(rec.sink)
+	t.Cleanup(func() { a3interface.SetCallbackSinkForTest(nil) })
+
+	backend := &fakeBackend{path: recording}
+	runMissionSaveWorker(newTestSaveState(), backend, api.New(server.URL, "test-key"), "")
+	cb := rec.wait(t, ":MISSION:SAVED:")
+	require.Len(t, cb.data, 3)
+	assert.Equal(t, `"partial"`, cb.data[0])
+	assert.Equal(t, `"`+recording+`"`, cb.data[1])
+	assert.Contains(t, cb.data[2], "upload returned status 400")
+}
+
+func TestRunMissionSave_UploadableWithoutPathSkipsUpload(t *testing.T) {
+	configureMissionSaveDiagnostics(t)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("upload requested for empty path")
+	}))
+	defer server.Close()
+	rec := &callbackRecorder{}
+	a3interface.SetCallbackSinkForTest(rec.sink)
+	t.Cleanup(func() { a3interface.SetCallbackSinkForTest(nil) })
+
+	runMissionSaveWorker(newTestSaveState(), &fakeBackend{}, api.New(server.URL, "test-key"), "")
+	cb := rec.wait(t, ":MISSION:SAVED:")
+	require.Len(t, cb.data, 2)
+	assert.Equal(t, `"ok"`, cb.data[0])
+	assert.Equal(t, `""`, cb.data[1])
 }
 
 func TestRunMissionSave_ForwardsTagOverride(t *testing.T) {
@@ -178,6 +273,7 @@ func TestRunMissionSave_EmptyTagKeepsMissionStart(t *testing.T) {
 }
 
 func TestRunMissionSave_EndMissionError(t *testing.T) {
+	configureMissionSaveDiagnostics(t)
 	rec := &callbackRecorder{}
 	a3interface.SetCallbackSinkForTest(rec.sink)
 	t.Cleanup(func() { a3interface.SetCallbackSinkForTest(nil) })
@@ -196,6 +292,7 @@ func TestRunMissionSave_EndMissionError(t *testing.T) {
 }
 
 func TestRunMissionSave_RejectsConcurrent(t *testing.T) {
+	configureMissionSaveDiagnostics(t)
 	rec := &callbackRecorder{}
 	a3interface.SetCallbackSinkForTest(rec.sink)
 	t.Cleanup(func() { a3interface.SetCallbackSinkForTest(nil) })
@@ -216,6 +313,7 @@ func TestRunMissionSave_RejectsConcurrent(t *testing.T) {
 }
 
 func TestRunMissionSave_PanicIsRecovered(t *testing.T) {
+	configureMissionSaveDiagnostics(t)
 	rec := &callbackRecorder{}
 	a3interface.SetCallbackSinkForTest(rec.sink)
 	t.Cleanup(func() { a3interface.SetCallbackSinkForTest(nil) })

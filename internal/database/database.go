@@ -9,6 +9,11 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+var openSqliteDB = func(dialector gorm.Dialector, opts ...gorm.Option) (*gorm.DB, error) {
+	return gorm.Open(dialector, opts...)
+}
+var removeSqliteDump = os.Remove
+
 // GetSqliteDBStandalone returns a connection to a SQLite database.
 // If path is empty, uses an in-memory database.
 func GetSqliteDBStandalone(path string) (*gorm.DB, error) {
@@ -16,7 +21,7 @@ func GetSqliteDBStandalone(path string) (*gorm.DB, error) {
 	var err error
 
 	if path != "" {
-		db, err = gorm.Open(sqlite.Open(path), &gorm.Config{
+		db, err = openSqliteDB(sqlite.Open(path), &gorm.Config{
 			PrepareStmt:            true,
 			SkipDefaultTransaction: true,
 			CreateBatchSize:        2000,
@@ -26,7 +31,7 @@ func GetSqliteDBStandalone(path string) (*gorm.DB, error) {
 			return nil, err
 		}
 	} else {
-		db, err = gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{
+		db, err = openSqliteDB(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{
 			PrepareStmt:            true,
 			SkipDefaultTransaction: true,
 			CreateBatchSize:        2000,
@@ -65,7 +70,7 @@ func DumpMemoryDBToDisk(db *gorm.DB, sqliteFilePath string) error {
 
 	// remove existing file if it exists
 	if exists, err := os.Stat(sqliteFilePath); err == nil && exists != nil {
-		if err := os.Remove(sqliteFilePath); err != nil {
+		if err := removeSqliteDump(sqliteFilePath); err != nil {
 			return fmt.Errorf("error removing existing DB file: %s", err)
 		}
 	}

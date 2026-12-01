@@ -135,6 +135,10 @@ func flushOTel() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	flushOTelContext(ctx)
+}
+
+func flushOTelContext(ctx context.Context) {
 	if err := OTelProvider.Flush(ctx); err != nil && Logger != nil {
 		Logger.Warn("Failed to flush OTel data", "error", err)
 	}

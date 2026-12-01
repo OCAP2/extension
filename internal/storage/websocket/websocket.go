@@ -143,9 +143,13 @@ func (b *Backend) Close() error {
 	return conn.close()
 }
 
+// jsonMarshal is json.Marshal; tests replace it to fail envelopes whose
+// payloads always encode.
+var jsonMarshal = json.Marshal
+
 // marshalPayload encodes a payload for an envelope.
 func marshalPayload(msgType string, payload any) (json.RawMessage, error) {
-	raw, err := json.Marshal(payload)
+	raw, err := jsonMarshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("marshal %s payload: %w", msgType, err)
 	}
@@ -163,7 +167,7 @@ func marshalEnvelope(msgType string, payload any, seq uint64) ([]byte, error) {
 }
 
 func encodeEnvelope(msgType string, raw json.RawMessage, seq uint64) ([]byte, error) {
-	data, err := json.Marshal(streaming.Envelope{Type: msgType, Payload: raw, Seq: seq})
+	data, err := jsonMarshal(streaming.Envelope{Type: msgType, Payload: raw, Seq: seq})
 	if err != nil {
 		return nil, fmt.Errorf("marshal %s envelope: %w", msgType, err)
 	}
