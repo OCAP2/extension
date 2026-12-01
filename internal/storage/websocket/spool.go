@@ -29,6 +29,13 @@ var spoolSegmentBytes int64 = 64 << 20
 
 var errSpoolFull = errors.New("websocket spool full")
 
+// Filesystem calls that tests replace: no portable disk setup makes them fail.
+var (
+	spoolMkdirTemp = os.MkdirTemp
+	spoolReadDir   = os.ReadDir
+	spoolRemoveAll = os.RemoveAll
+)
+
 // spoolSegment is one append-only file of consecutive records.
 type spoolSegment struct {
 	firstSeq uint64
@@ -83,7 +90,7 @@ func openSpool(dir string, maxBytes int64, logger *slog.Logger) (*spool, error) 
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return nil, fmt.Errorf("create spool dir: %w", err)
 	}
-	tmp, err := os.MkdirTemp(parent, filepath.Base(dir)+spoolCreatingInfix)
+	tmp, err := spoolMkdirTemp(parent, filepath.Base(dir)+spoolCreatingInfix)
 	if err != nil {
 		return nil, fmt.Errorf("create spool dir: %w", err)
 	}
@@ -336,7 +343,7 @@ func (s *spool) remove() error {
 // removeSpoolDir deletes a dropped spool's directory. The dropped marker goes
 // last: while anything else is left, recovery still knows not to resend it.
 func removeSpoolDir(dir string) error {
-	entries, err := os.ReadDir(dir)
+	entries, err := spoolReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -348,7 +355,7 @@ func removeSpoolDir(dir string) error {
 		if e.Name() == spoolDroppedFile {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil && first == nil {
+		if err := spoolRemoveAll(filepath.Join(dir, e.Name())); err != nil && first == nil {
 			first = err
 		}
 	}

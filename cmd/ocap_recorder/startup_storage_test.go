@@ -214,9 +214,7 @@ func TestInitializeRecorderStartupPaths(t *testing.T) {
 		preserveRecorderStartupState(t)
 		addon := filepath.Join(root, "addon")
 		require.NoError(t, os.Mkdir(addon, 0o755))
-		blocker := filepath.Join(root, "not-a-directory")
-		require.NoError(t, os.WriteFile(blocker, []byte("x"), 0o600))
-		viper.Set("logsDir", filepath.Join(blocker, "logs"))
+		viper.Set("logsDir", filepath.Join(root, "missing", "logs")) // its parent does not exist
 		initializeRecorder(startupDeps(root, filepath.Join(addon, "module.dll"), func() error { return nil }, func(...maxprocs.Option) (func(), error) { return nil, nil }))
 		assert.Nil(t, OcapLogFile)
 	})
@@ -358,6 +356,13 @@ func TestHandleNewMissionPaths(t *testing.T) {
 		configureStartupTest(t)
 		_, err := handleNewMission(dispatcher.Event{Args: []string{"bad", "json"}})
 		assert.Error(t, err)
+	})
+
+	t.Run("failure callback unavailable", func(t *testing.T) {
+		configureStartupTest(t)
+		a3interface.SetCallbackSinkForTest(nil)
+		_, err := handleNewMission(dispatcher.Event{Args: []string{"bad", "json"}})
+		assert.Error(t, err, "the failure is still returned")
 	})
 
 	t.Run("storage error", func(t *testing.T) {
@@ -583,9 +588,14 @@ func TestRegisterLifecycleHandlers(t *testing.T) {
 	// done once it acknowledges the start.
 	rec.wait(t, ":MISSION:OK:")
 
-	// Save handler is registered and returns a controlled error without storage.
+	// Save and discard handlers are registered and return a controlled error
+	// without storage.
 	storageBackend = nil
 	_, err = d.Dispatch(dispatcher.Event{Command: ":MISSION:SAVE:"})
+	assert.Error(t, err)
+	_, err = d.Dispatch(dispatcher.Event{Command: ":MISSION:SAVE:", Args: []string{`"pvp"`}})
+	assert.Error(t, err)
+	_, err = d.Dispatch(dispatcher.Event{Command: ":MISSION:DISCARD:"})
 	assert.Error(t, err)
 	assert.True(t, d.HasHandler(":STORAGE:INIT:"))
 }

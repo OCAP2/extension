@@ -125,3 +125,13 @@ func snapshotMissionData(events ...core.GeneralEvent) *MissionData {
 		GeneralEvents: events,
 	}
 }
+
+func TestJSONToFrameAcceptsEveryNumericType(t *testing.T) {
+	for _, raw := range []any{float64(7), float32(7), int(7), int64(7), uint(7), uint64(7)} {
+		frame, ok := jsonToFrame(raw)
+		require.True(t, ok, "%T", raw)
+		assert.Equal(t, core.Frame(7), frame, "%T", raw)
+	}
+	_, ok := jsonToFrame("7")
+	assert.False(t, ok)
+}

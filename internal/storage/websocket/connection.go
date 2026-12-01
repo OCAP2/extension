@@ -37,6 +37,10 @@ var ackTimeout = 10 * time.Second
 
 var errConnectionClosed = errors.New("websocket connection closed")
 
+// wsDialer opens every WebSocket connection; tests wrap its network
+// connection to fail a chosen read deadline or write.
+var wsDialer = ws.DefaultDialer
+
 // connOptions tunes buffering and recovery. Zero values select the defaults.
 type connOptions struct {
 	bufferBytes  int
@@ -162,7 +166,7 @@ func (c *connection) dialOnce() (*ws.Conn, error) {
 	q.Set("secret", c.secret)
 	u.RawQuery = q.Encode()
 
-	conn, resp, err := ws.DefaultDialer.Dial(u.String(), nil)
+	conn, resp, err := wsDialer.Dial(u.String(), nil)
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			return nil, &fatalDialError{status: resp.StatusCode}
@@ -285,9 +289,7 @@ func (c *connection) handshake(conn *ws.Conn) (uint64, uint64, error) {
 }
 
 func writeData(conn *ws.Conn, data []byte) error {
-	if err := conn.SetWriteDeadline(time.Now().Add(writeWait)); err != nil {
-		return err
-	}
+	_ = conn.SetWriteDeadline(time.Now().Add(writeWait)) // gorilla only stores it; it never fails
 	return conn.WriteMessage(ws.TextMessage, data)
 }
 

@@ -42,6 +42,12 @@ func TestPacerStopsWhenDone(t *testing.T) {
 	assert.Less(t, time.Since(start), time.Second)
 }
 
+func TestPacerStopsWhenSocketDies(t *testing.T) {
+	dead := make(chan struct{})
+	close(dead)
+	assert.False(t, newPacer(1000).wait(1_000_000, nil, dead))
+}
+
 func TestDefaultResendRate(t *testing.T) {
 	assert.Equal(t, defaultResendBytesPerSec, connOptions{}.withDefaults().resendRate)
 	assert.Equal(t, -1, connOptions{resendRate: -1}.withDefaults().resendRate, "negative disables pacing")

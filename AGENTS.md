@@ -4,7 +4,7 @@ Start with [Contributing](CONTRIBUTING.md). Use [Maintainer context](docs/mainta
 
 - Preserve the [ArmA entry points](pkg/a3interface), command names and argument positions, and blank and zero defaults used by existing callers. Follow a changed command through parsing, dispatch, and its storage consumers.
 - Review [mission save](cmd/ocap_recorder/mission_save.go), [v1 export](internal/storage/memory/export/v1), and [WebSocket messages](pkg/streaming/messages.go) when changing mission data. Preserve field presence, frame numbering, reconnect behavior, and SQLite and PostgreSQL data written by earlier releases.
-- Send streamed mission data to the web server for native v2 protobuf storage. The web server converts native v2 to v1 JSON on download. The memory backend's v1 JSON export and upload remain supported.
+- Send streamed mission data to the web server for native v2 protobuf storage. By default the web server also keeps a v1 JSON copy and falls back to it when v2 writing fails; with `streaming.protobufOnly` it converts native v2 to v1 JSON on download. The memory backend's v1 JSON export and upload remain supported.
 - Inspect the working tree before editing. Preserve local changes and use synthetic missions, paths, credentials, and loopback services. Use the [test cases](docs/testkit.md) without launching ArmA.
 - Match [CI](.github/workflows) for Go tests, vet, and native builds. Check the coverage report for affected code and aim for 100% statement coverage. Keep deterministic success and failure tests close to the code they cover.
 

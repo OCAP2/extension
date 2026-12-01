@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 
@@ -92,10 +93,11 @@ func TestInitStorageReusesBackend(t *testing.T) {
 // whether :STORAGE:OK: had gone out by then, and SetDiscardAbandoned calls.
 type abandoningBackend struct {
 	fakeBackend
-	rec       *callbackRecorder
-	abandoned int
-	okBefore  bool
-	discard   []bool
+	rec        *callbackRecorder
+	abandonErr error
+	abandoned  int
+	okBefore   bool
+	discard    []bool
 }
 
 func (a *abandoningBackend) StartMission(*core.Mission, *core.World) error { return nil }
@@ -113,7 +115,7 @@ func (a *abandoningBackend) AbandonMission() error {
 			a.okBefore = true
 		}
 	}
-	return nil
+	return a.abandonErr
 }
 
 func TestInitStorageAbandonsOpenMission(t *testing.T) {
@@ -141,6 +143,27 @@ func TestInitStorageLeavesMissionToDispatchedSave(t *testing.T) {
 	require.NoError(t, initStorage())
 	assert.Zero(t, backend.abandoned, "the next mission is not held up waiting for that save")
 	rec.wait(t, ":STORAGE:OK:")
+}
+
+func TestInitStorageReuseSurvivesFailures(t *testing.T) {
+	rec := isolateStorage(t)
+	viper.Set("storage.type", "websocket")
+	backend := &abandoningBackend{rec: rec, abandonErr: errors.New("synthetic abandon failure")}
+	storageBackend = backend
+	a3interface.SetCallbackSinkForTest(nil) // :STORAGE:OK: cannot be sent
+
+	require.NoError(t, initStorage(), "the next mission still reuses the backend")
+	assert.Equal(t, 1, backend.abandoned)
+	require.Same(t, storage.Backend(backend), storageBackend)
+}
+
+func TestStartStorageFailureWithoutCallback(t *testing.T) {
+	isolateStorage(t)
+	viper.Set("storage.type", "not-real")
+	a3interface.SetCallbackSinkForTest(nil) // :STORAGE:ERROR: cannot be sent
+
+	startStorage()
+	require.Nil(t, storageBackend)
 }
 
 func TestStartStorageReportsFailure(t *testing.T) {
