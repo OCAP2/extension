@@ -45,6 +45,10 @@ func (m *Manager) RegisterHandlers(d *dispatcher.Dispatcher) {
 	d.Register(":PLACED:CREATE:", m.handleNewPlaced, dispatcher.Logged())
 	d.Register(":PLACED:EVENT:", m.handlePlacedEvent, dispatcher.Buffered(1000), dispatcher.Logged())
 
+	// Mission/Zeus-placed static structures - buffered general events
+	d.Register(":STRUCTURE:CREATE:", m.handleStructureCreate, dispatcher.Buffered(5000), dispatcher.Logged())
+	d.Register(":STRUCTURE:DELETE:", m.handleStructureDelete, dispatcher.Buffered(1000), dispatcher.Logged())
+
 	// Entity removal - buffered
 	d.Register(":SOLDIER:DELETE:", m.handleSoldierDelete, dispatcher.Buffered(500), dispatcher.Logged())
 	d.Register(":VEHICLE:DELETE:", m.handleVehicleDelete, dispatcher.Buffered(500), dispatcher.Logged())
@@ -118,6 +122,28 @@ func (m *Manager) handlePlacedEvent(e dispatcher.Event) (any, error) {
 
 	if err := m.backend.RecordPlacedObjectEvent(&obj); err != nil {
 		return nil, fmt.Errorf("record placed event: %w", err)
+	}
+	return nil, nil
+}
+
+func (m *Manager) handleStructureCreate(e dispatcher.Event) (any, error) {
+	evt, err := m.deps.ParserService.ParseStructureCreate(e.Args)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse mission structure: %w", err)
+	}
+	if err := m.backend.RecordGeneralEvent(&evt); err != nil {
+		return nil, fmt.Errorf("record mission structure: %w", err)
+	}
+	return nil, nil
+}
+
+func (m *Manager) handleStructureDelete(e dispatcher.Event) (any, error) {
+	evt, err := m.deps.ParserService.ParseStructureDelete(e.Args)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse mission structure delete: %w", err)
+	}
+	if err := m.backend.RecordGeneralEvent(&evt); err != nil {
+		return nil, fmt.Errorf("record mission structure delete: %w", err)
 	}
 	return nil, nil
 }

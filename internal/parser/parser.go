@@ -102,6 +102,8 @@ type Service interface {
 	ParseTelemetryEvent(args []string) (core.TelemetryEvent, error)
 	ParsePlacedObject(args []string) (core.PlacedObject, error)
 	ParsePlacedObjectEvent(args []string) (core.PlacedObjectEvent, error)
+	ParseStructureCreate(args []string) (core.GeneralEvent, error)
+	ParseStructureDelete(args []string) (core.GeneralEvent, error)
 	ParseFocusStart(args []string) (core.Frame, error)
 	ParseFocusEnd(args []string) (core.Frame, error)
 }
