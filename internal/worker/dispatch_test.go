@@ -590,6 +590,26 @@ func (h *mockParserService) ParseFocusEnd(args []string) (core.Frame, error) {
 	return h.focusEndFrame, nil
 }
 
+func (h *mockParserService) ParseStructureCreate(args []string) (core.GeneralEvent, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, "ParseStructureCreate")
+	if h.returnError {
+		return core.GeneralEvent{}, errors.New(h.errorMsg)
+	}
+	return core.GeneralEvent{CaptureFrame: 1, Name: "missionStructure", Message: "{}"}, nil
+}
+
+func (h *mockParserService) ParseStructureDelete(args []string) (core.GeneralEvent, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, "ParseStructureDelete")
+	if h.returnError {
+		return core.GeneralEvent{}, errors.New(h.errorMsg)
+	}
+	return core.GeneralEvent{CaptureFrame: 1, Name: "missionStructureRemoved", Message: "{}"}, nil
+}
+
 // waitFor polls until check returns true or times out after 2s.
 func waitFor(t *testing.T, check func() bool, msg string) {
 	t.Helper()
