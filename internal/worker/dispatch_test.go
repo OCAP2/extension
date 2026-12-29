@@ -610,6 +610,26 @@ func (h *mockParserService) ParseStructureDelete(args []string) (core.GeneralEve
 	return core.GeneralEvent{CaptureFrame: 1, Name: "missionStructureRemoved", Message: "{}"}, nil
 }
 
+func (h *mockParserService) ParseLaserState(args []string) (core.GeneralEvent, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, "ParseLaserState")
+	if h.returnError {
+		return core.GeneralEvent{}, errors.New(h.errorMsg)
+	}
+	return core.GeneralEvent{CaptureFrame: 1, Name: "laserState", Message: "{}"}, nil
+}
+
+func (h *mockParserService) ParseLaserDelete(args []string) (core.GeneralEvent, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, "ParseLaserDelete")
+	if h.returnError {
+		return core.GeneralEvent{}, errors.New(h.errorMsg)
+	}
+	return core.GeneralEvent{CaptureFrame: 1, Name: "laserOff", Message: "{}"}, nil
+}
+
 // waitFor polls until check returns true or times out after 2s.
 func waitFor(t *testing.T, check func() bool, msg string) {
 	t.Helper()
@@ -690,6 +710,8 @@ func TestRegisterHandlers_RegistersAllCommands(t *testing.T) {
 		":MISSION:FOCUS_END:",
 		":STRUCTURE:CREATE:",
 		":STRUCTURE:DELETE:",
+		":LASER:STATE:",
+		":LASER:DELETE:",
 	}
 
 	for _, cmd := range expectedCommands {
@@ -3296,6 +3318,122 @@ func TestHandleStructureDelete_BackendError(t *testing.T) {
 	manager.RegisterHandlers(d)
 
 	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:DELETE:", Args: []string{"10", "42", "deleted"}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
+}
+
+func TestHandleLaserState(t *testing.T) {
+	d, _ := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":LASER:STATE:", Args: []string{"1", "1"}})
+	require.NoError(t, err)
+
+	waitFor(t, func() bool {
+		backend.mu.Lock()
+		n := len(backend.generalEvents)
+		backend.mu.Unlock()
+		return n > 0
+	}, "timed out waiting for laser state event")
+
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	require.Len(t, backend.generalEvents, 1)
+	assert.Equal(t, "laserState", backend.generalEvents[0].Name)
+}
+
+func TestHandleLaserState_ParserError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{returnError: true, errorMsg: "bad laser state"}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":LASER:STATE:", Args: []string{}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	assert.Empty(t, backend.generalEvents)
+}
+
+func TestHandleLaserState_BackendError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, &configurableErrorBackend{failOn: map[string]error{"RecordGeneralEvent": errInjected}})
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":LASER:STATE:", Args: []string{"1", "1"}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
+}
+
+func TestHandleLaserDelete(t *testing.T) {
+	d, _ := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":LASER:DELETE:", Args: []string{"10", "1"}})
+	require.NoError(t, err)
+
+	waitFor(t, func() bool {
+		backend.mu.Lock()
+		n := len(backend.generalEvents)
+		backend.mu.Unlock()
+		return n > 0
+	}, "timed out waiting for laser delete event")
+
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	require.Len(t, backend.generalEvents, 1)
+	assert.Equal(t, "laserOff", backend.generalEvents[0].Name)
+}
+
+func TestHandleLaserDelete_ParserError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{returnError: true, errorMsg: "bad laser delete"}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":LASER:DELETE:", Args: []string{}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	assert.Empty(t, backend.generalEvents)
+}
+
+func TestHandleLaserDelete_BackendError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, &configurableErrorBackend{failOn: map[string]error{"RecordGeneralEvent": errInjected}})
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":LASER:DELETE:", Args: []string{"10", "1"}})
 	require.NoError(t, err)
 	waitForLogMsg(t, logger, "event failed")
 }
