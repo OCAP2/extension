@@ -104,6 +104,8 @@ type Service interface {
 	ParsePlacedObjectEvent(args []string) (core.PlacedObjectEvent, error)
 	ParseStructureCreate(args []string) (core.GeneralEvent, error)
 	ParseStructureDelete(args []string) (core.GeneralEvent, error)
+	ParseLaserState(args []string) (core.GeneralEvent, error)
+	ParseLaserDelete(args []string) (core.GeneralEvent, error)
 	ParseFocusStart(args []string) (core.Frame, error)
 	ParseFocusEnd(args []string) (core.Frame, error)
 }

@@ -49,6 +49,10 @@ func (m *Manager) RegisterHandlers(d *dispatcher.Dispatcher) {
 	d.Register(":STRUCTURE:CREATE:", m.handleStructureCreate, dispatcher.Buffered(5000), dispatcher.Logged())
 	d.Register(":STRUCTURE:DELETE:", m.handleStructureDelete, dispatcher.Buffered(1000), dispatcher.Logged())
 
+	// Laser designators (ACE3 / vanilla) - buffered general events
+	d.Register(":LASER:STATE:", m.handleLaserState, dispatcher.Buffered(2000), dispatcher.Logged())
+	d.Register(":LASER:DELETE:", m.handleLaserDelete, dispatcher.Buffered(1000), dispatcher.Logged())
+
 	// Entity removal - buffered
 	d.Register(":SOLDIER:DELETE:", m.handleSoldierDelete, dispatcher.Buffered(500), dispatcher.Logged())
 	d.Register(":VEHICLE:DELETE:", m.handleVehicleDelete, dispatcher.Buffered(500), dispatcher.Logged())
@@ -144,6 +148,28 @@ func (m *Manager) handleStructureDelete(e dispatcher.Event) (any, error) {
 	}
 	if err := m.backend.RecordGeneralEvent(&evt); err != nil {
 		return nil, fmt.Errorf("record mission structure delete: %w", err)
+	}
+	return nil, nil
+}
+
+func (m *Manager) handleLaserState(e dispatcher.Event) (any, error) {
+	evt, err := m.deps.ParserService.ParseLaserState(e.Args)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse laser state: %w", err)
+	}
+	if err := m.backend.RecordGeneralEvent(&evt); err != nil {
+		return nil, fmt.Errorf("record laser state: %w", err)
+	}
+	return nil, nil
+}
+
+func (m *Manager) handleLaserDelete(e dispatcher.Event) (any, error) {
+	evt, err := m.deps.ParserService.ParseLaserDelete(e.Args)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse laser delete: %w", err)
+	}
+	if err := m.backend.RecordGeneralEvent(&evt); err != nil {
+		return nil, fmt.Errorf("record laser delete: %w", err)
 	}
 	return nil, nil
 }
