@@ -87,9 +87,24 @@ func TestParseLaserStateDefaultsAndSideNormalization(t *testing.T) {
 		if got.Code != 0 {
 			t.Fatalf("expected omitted code 0, got %d", got.Code)
 		}
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(evt.Message), &raw); err != nil {
+			t.Fatalf("invalid raw json: %v", err)
+		}
+		if _, ok := raw["emitterId"]; ok {
+			t.Fatalf("expected emitterId key to be omitted, got %s", evt.Message)
+		}
+		if _, ok := raw["code"]; ok {
+			t.Fatalf("expected code key to be omitted, got %s", evt.Message)
+		}
+		if sc.want == "" {
+			if _, ok := raw["side"]; ok {
+				t.Fatalf("expected side key to be omitted for UNKNOWN, got %s", evt.Message)
+			}
+		}
 	}
 
-	// Empty emitterId and empty code are accepted cleanly.
+	// Empty emitterId and empty code are accepted cleanly and omitted from JSON.
 	evt, err := p.ParseLaserState([]string{"5", "2", "", "BLUFOR", "", "1,2,3", "4,5,6"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -100,6 +115,36 @@ func TestParseLaserStateDefaultsAndSideNormalization(t *testing.T) {
 	}
 	if got.Side != "WEST" || got.EmitterID != nil || got.Code != 0 {
 		t.Fatalf("unexpected payload: %+v", got)
+	}
+	var rawEmpty map[string]any
+	if err := json.Unmarshal([]byte(evt.Message), &rawEmpty); err != nil {
+		t.Fatalf("invalid raw json: %v", err)
+	}
+	if _, ok := rawEmpty["emitterId"]; ok {
+		t.Fatalf("expected emitterId key to be omitted for empty arg, got %s", evt.Message)
+	}
+	if _, ok := rawEmpty["code"]; ok {
+		t.Fatalf("expected code key to be omitted for empty arg, got %s", evt.Message)
+	}
+
+	// emitterId = "0" is preserved (non-nil *int zero) rather than omitted.
+	evtZero, err := p.ParseLaserState([]string{"7", "4", "0", "WEST", "1688", "1,2,3", "4,5,6"})
+	if err != nil {
+		t.Fatalf("unexpected error for emitterId=0: %v", err)
+	}
+	var gotZero laserStatePayload
+	if err := json.Unmarshal([]byte(evtZero.Message), &gotZero); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if gotZero.EmitterID == nil || *gotZero.EmitterID != 0 {
+		t.Fatalf("expected non-nil emitterId=0, got %+v", gotZero.EmitterID)
+	}
+	var rawZero map[string]any
+	if err := json.Unmarshal([]byte(evtZero.Message), &rawZero); err != nil {
+		t.Fatalf("invalid raw json: %v", err)
+	}
+	if v, ok := rawZero["emitterId"]; !ok || v != float64(0) {
+		t.Fatalf("expected raw JSON emitterId=0, got %s", evtZero.Message)
 	}
 }
 
