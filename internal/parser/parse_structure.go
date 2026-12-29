@@ -6,6 +6,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/OCAP2/extension/v5/internal/geo"
 	"github.com/OCAP2/extension/v5/internal/util"
@@ -30,7 +31,7 @@ type missionStructureRemovedPayload struct {
 }
 
 func normalizeP3DPath(raw string) string {
-	s := strings.TrimSpace(util.FixEscapeQuotes(util.TrimQuotes(raw)))
+	s := strings.TrimSpace(raw)
 	s = strings.ReplaceAll(s, `\`, "/")
 	s = strings.TrimLeft(s, "/")
 	return strings.ToLower(s)
@@ -95,8 +96,8 @@ func (p *Parser) ParseStructureCreate(args []string) (core.GeneralEvent, error) 
 	}
 
 	frameFloat, err := strconv.ParseFloat(cleaned[0], 64)
-	if err != nil {
-		return result, fmt.Errorf("error parsing structure frame: %w", err)
+	if err != nil || math.IsNaN(frameFloat) || math.IsInf(frameFloat, 0) {
+		return result, fmt.Errorf("error parsing structure frame: %q", cleaned[0])
 	}
 	if frameFloat < 1 {
 		frameFloat = 1
@@ -163,6 +164,7 @@ func (p *Parser) ParseStructureCreate(args []string) (core.GeneralEvent, error) 
 		return result, fmt.Errorf("marshal structure payload: %w", err)
 	}
 
+	result.Time = time.Now()
 	result.CaptureFrame = core.Frame(frameFloat)
 	result.Name = "missionStructure"
 	result.Message = string(raw)
@@ -183,8 +185,8 @@ func (p *Parser) ParseStructureDelete(args []string) (core.GeneralEvent, error) 
 	}
 
 	frameFloat, err := strconv.ParseFloat(cleaned[0], 64)
-	if err != nil {
-		return result, fmt.Errorf("error parsing structure delete frame: %w", err)
+	if err != nil || math.IsNaN(frameFloat) || math.IsInf(frameFloat, 0) {
+		return result, fmt.Errorf("error parsing structure delete frame: %q", cleaned[0])
 	}
 	if frameFloat < 1 {
 		frameFloat = 1
@@ -213,6 +215,7 @@ func (p *Parser) ParseStructureDelete(args []string) (core.GeneralEvent, error) 
 		return result, fmt.Errorf("marshal structure delete payload: %w", err)
 	}
 
+	result.Time = time.Now()
 	result.CaptureFrame = core.Frame(frameFloat)
 	result.Name = "missionStructureRemoved"
 	result.Message = string(raw)

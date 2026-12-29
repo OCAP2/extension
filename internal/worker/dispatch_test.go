@@ -688,6 +688,8 @@ func TestRegisterHandlers_RegistersAllCommands(t *testing.T) {
 		":MARKER:DELETE:",
 		":MISSION:FOCUS_START:",
 		":MISSION:FOCUS_END:",
+		":STRUCTURE:CREATE:",
+		":STRUCTURE:DELETE:",
 	}
 
 	for _, cmd := range expectedCommands {
@@ -3180,4 +3182,120 @@ func TestHandleFocusEnd_BackendError(t *testing.T) {
 
 	_, err := d.Dispatch(dispatcher.Event{Command: ":MISSION:FOCUS_END:", Args: []string{"500"}})
 	require.Error(t, err)
+}
+
+func TestHandleStructureCreate(t *testing.T) {
+	d, _ := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:CREATE:", Args: []string{"1", "42"}})
+	require.NoError(t, err)
+
+	waitFor(t, func() bool {
+		backend.mu.Lock()
+		n := len(backend.generalEvents)
+		backend.mu.Unlock()
+		return n > 0
+	}, "timed out waiting for structure create event")
+
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	require.Len(t, backend.generalEvents, 1)
+	assert.Equal(t, "missionStructure", backend.generalEvents[0].Name)
+}
+
+func TestHandleStructureCreate_ParserError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{returnError: true, errorMsg: "bad structure"}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:CREATE:", Args: []string{}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	assert.Empty(t, backend.generalEvents)
+}
+
+func TestHandleStructureCreate_BackendError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, &configurableErrorBackend{failOn: map[string]error{"RecordGeneralEvent": errInjected}})
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:CREATE:", Args: []string{"1", "42"}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
+}
+
+func TestHandleStructureDelete(t *testing.T) {
+	d, _ := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:DELETE:", Args: []string{"10", "42", "destroyed"}})
+	require.NoError(t, err)
+
+	waitFor(t, func() bool {
+		backend.mu.Lock()
+		n := len(backend.generalEvents)
+		backend.mu.Unlock()
+		return n > 0
+	}, "timed out waiting for structure delete event")
+
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	require.Len(t, backend.generalEvents, 1)
+	assert.Equal(t, "missionStructureRemoved", backend.generalEvents[0].Name)
+}
+
+func TestHandleStructureDelete_ParserError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{returnError: true, errorMsg: "bad structure delete"}
+	backend := &mockBackend{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:DELETE:", Args: []string{}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	assert.Empty(t, backend.generalEvents)
+}
+
+func TestHandleStructureDelete_BackendError(t *testing.T) {
+	d, logger := newTestDispatcher(t)
+	parserService := &mockParserService{}
+	manager := NewManager(Dependencies{
+		ParserService: parserService,
+		EntityCache:   cache.NewEntityCache(),
+	}, &configurableErrorBackend{failOn: map[string]error{"RecordGeneralEvent": errInjected}})
+	manager.RegisterHandlers(d)
+
+	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:DELETE:", Args: []string{"10", "42", "deleted"}})
+	require.NoError(t, err)
+	waitForLogMsg(t, logger, "event failed")
 }
