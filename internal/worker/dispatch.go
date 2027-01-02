@@ -47,7 +47,7 @@ func (m *Manager) RegisterHandlers(d *dispatcher.Dispatcher) {
 
 	// Mission/Zeus-placed static structures - buffered general events.
 	// Size generously so large editor-built compounds (including simple objects)
-	// scanned on frame 1 do not overflow the queue.
+	// scanned on frame 1 are less likely to overflow the queue.
 	d.Register(":STRUCTURE:CREATE:", m.handleStructureCreate, dispatcher.Buffered(20000), dispatcher.Logged())
 	d.Register(":STRUCTURE:DELETE:", m.handleStructureDelete, dispatcher.Buffered(2000), dispatcher.Logged())
 
