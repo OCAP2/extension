@@ -117,6 +117,41 @@ func TestParseStructureCreateDefaultsAndFallbacks(t *testing.T) {
 	}
 }
 
+func TestParseStructureCreateSuperSimpleObject(t *testing.T) {
+	p := NewParser(nil)
+
+	// Super-simple objects created from raw P3D paths have empty typeOf/className
+	// and may include repeated path separators.
+	evt, err := p.ParseStructureCreate([]string{
+		"1",
+		"99",
+		`""`,
+		`"\\A3\\Structures_F//Walls//HBarrier_Big_F.p3d"`,
+		`"100.25,200.75,15.50"`,
+		`"0,1,0"`,
+		`"0,0,1"`,
+		"1.000",
+		`"-3,-1,0"`,
+		`"3,1,2"`,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got missionStructurePayload
+	if err := json.Unmarshal([]byte(evt.Message), &got); err != nil {
+		t.Fatalf("invalid json payload: %v", err)
+	}
+	if got.ID != 99 || got.Class != "" {
+		t.Fatalf("unexpected id/class: %+v", got)
+	}
+	if got.Model != "a3/structures_f/walls/hbarrier_big_f.p3d" {
+		t.Fatalf("expected collapsed lowercase p3d path, got %q", got.Model)
+	}
+	if got.BBoxMin == nil || got.BBoxMax == nil {
+		t.Fatalf("expected bbox to be preserved")
+	}
+}
+
 func TestParseStructureCreateErrors(t *testing.T) {
 	p := NewParser(nil)
 

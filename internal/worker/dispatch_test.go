@@ -3437,3 +3437,53 @@ func TestHandleLaserDelete_BackendError(t *testing.T) {
 	require.NoError(t, err)
 	waitForLogMsg(t, logger, "event failed")
 }
+
+type blockingGeneralBackend struct {
+	mockBackend
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingGeneralBackend) RecordGeneralEvent(e *core.GeneralEvent) error {
+	b.once.Do(func() { close(b.started) })
+	<-b.release
+	return b.mockBackend.RecordGeneralEvent(e)
+}
+
+func TestHandleStructureCreate_BufferCapacityAbove5000(t *testing.T) {
+	d, _ := newTestDispatcher(t)
+	backend := &blockingGeneralBackend{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	manager := NewManager(Dependencies{
+		ParserService: &mockParserService{},
+		EntityCache:   cache.NewEntityCache(),
+	}, backend)
+	manager.RegisterHandlers(d)
+
+	const burst = 6000
+	// First event starts the worker goroutine and blocks on backend.release.
+	_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:CREATE:", Args: []string{"1", "1", "Land_Wall_F", "a3/wall.p3d"}})
+	require.NoError(t, err)
+	<-backend.started
+
+	// Queue 5,999 more creates while the worker is blocked; a 5,000-slot buffer would drop events here.
+	for i := 2; i <= burst; i++ {
+		_, err := d.Dispatch(dispatcher.Event{Command: ":STRUCTURE:CREATE:", Args: []string{"1", "1", "Land_Wall_F", "a3/wall.p3d"}})
+		require.NoError(t, err)
+	}
+	close(backend.release)
+
+	waitFor(t, func() bool {
+		backend.mu.Lock()
+		n := len(backend.generalEvents)
+		backend.mu.Unlock()
+		return n == burst
+	}, "timed out waiting for structure create burst to drain")
+
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	assert.Len(t, backend.generalEvents, burst)
+}

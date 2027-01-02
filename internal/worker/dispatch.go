@@ -45,9 +45,11 @@ func (m *Manager) RegisterHandlers(d *dispatcher.Dispatcher) {
 	d.Register(":PLACED:CREATE:", m.handleNewPlaced, dispatcher.Logged())
 	d.Register(":PLACED:EVENT:", m.handlePlacedEvent, dispatcher.Buffered(1000), dispatcher.Logged())
 
-	// Mission/Zeus-placed static structures - buffered general events
-	d.Register(":STRUCTURE:CREATE:", m.handleStructureCreate, dispatcher.Buffered(5000), dispatcher.Logged())
-	d.Register(":STRUCTURE:DELETE:", m.handleStructureDelete, dispatcher.Buffered(1000), dispatcher.Logged())
+	// Mission/Zeus-placed static structures - buffered general events.
+	// Size generously so large editor-built compounds (including simple objects)
+	// scanned on frame 1 are less likely to overflow the queue.
+	d.Register(":STRUCTURE:CREATE:", m.handleStructureCreate, dispatcher.Buffered(20000), dispatcher.Logged())
+	d.Register(":STRUCTURE:DELETE:", m.handleStructureDelete, dispatcher.Buffered(2000), dispatcher.Logged())
 
 	// Laser designators (ACE3 / vanilla) - buffered general events
 	d.Register(":LASER:STATE:", m.handleLaserState, dispatcher.Buffered(2000), dispatcher.Logged())
