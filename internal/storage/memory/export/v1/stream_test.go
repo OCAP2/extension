@@ -712,3 +712,40 @@ func missionEndingAtSoldierFrame(frame core.Frame) *MissionData {
 		Markers:  make(map[string]*MarkerRecord),
 	}
 }
+
+func TestStream_EquivalentToBuild_MissionStructures(t *testing.T) {
+	data := &MissionData{
+		Mission:  &core.Mission{MissionName: "Structures Op", CaptureDelay: 1},
+		World:    &core.World{WorldName: "Altis"},
+		Soldiers: make(map[uint16]*SoldierRecord),
+		Vehicles: make(map[uint16]*VehicleRecord),
+		Markers:  make(map[string]*MarkerRecord),
+		GeneralEvents: []core.GeneralEvent{
+			{
+				CaptureFrame: 1,
+				Name:         "missionStructure",
+				Message:      `{"id":1,"class":"","model":"a3/structures_f/walls/hbarrier_big_f.p3d","pos":[100,200,15],"dir":[0,1,0],"up":[0,0,1]}`,
+			},
+			{
+				CaptureFrame: 42,
+				Name:         "missionStructureRemoved",
+				Message:      `{"id":1,"reason":"destroyed"}`,
+			},
+		},
+	}
+
+	want := buildThenEncode(t, data)
+	got := streamBytes(t, data)
+	require.JSONEq(t, string(want), string(got))
+
+	var export Export
+	require.NoError(t, json.Unmarshal(got, &export))
+	require.Len(t, export.Events, 2)
+	require.Equal(t, float64(0), export.Events[0][0])
+	require.Equal(t, "missionStructure", export.Events[0][1])
+	payload, ok := export.Events[0][2].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "a3/structures_f/walls/hbarrier_big_f.p3d", payload["model"])
+	require.Equal(t, float64(41), export.Events[1][0])
+	require.Equal(t, "missionStructureRemoved", export.Events[1][1])
+}

@@ -33,6 +33,9 @@ type missionStructureRemovedPayload struct {
 func normalizeP3DPath(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.ReplaceAll(s, `\`, "/")
+	for strings.Contains(s, "//") {
+		s = strings.ReplaceAll(s, "//", "/")
+	}
 	s = strings.TrimLeft(s, "/")
 	return strings.ToLower(s)
 }
